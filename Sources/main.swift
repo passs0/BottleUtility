@@ -171,6 +171,16 @@ final class BottleUtilityViewModel: ObservableObject {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
+    nonisolated static func runtimeLibSubdir(for cxAppPath: String) -> String {
+        let x86_64Path = "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib/x86_64"
+        return FileManager.default.fileExists(atPath: x86_64Path) ? "lib/x86_64" : "lib64"
+    }
+
+    nonisolated static func appleGptkSubdir(for cxAppPath: String) -> String {
+        let libGptk = "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib/apple_gptk/external/D3DMetal.framework/D3DMetal"
+        return FileManager.default.fileExists(atPath: libGptk) ? "lib/apple_gptk" : "lib64/apple_gptk"
+    }
+
     nonisolated static func gptkBackupDir(for cxAppPath: String) -> String {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let name = CrossOverInstallation(path: cxAppPath).displayName
@@ -242,10 +252,12 @@ final class BottleUtilityViewModel: ObservableObject {
                 }
             }
 
-            let libavPath = "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib64/gstreamer-1.0/libgstlibav.dylib"
+            let runtimeSubdir = runtimeLibSubdir(for: cxAppPath)
+            let runtimeBase = "\(cxAppPath)/Contents/SharedSupport/CrossOver/\(runtimeSubdir)"
+            let libavPath = "\(runtimeBase)/gstreamer-1.0/libgstlibav.dylib"
             next.hasGStreamer = fm.fileExists(atPath: libavPath)
             if next.hasGStreamer {
-                let gstPlist = "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib64/GStreamer.framework/Versions/Current/Resources/Info.plist"
+                let gstPlist = "\(runtimeBase)/GStreamer.framework/Versions/Current/Resources/Info.plist"
                 if let gstDict = NSDictionary(contentsOfFile: gstPlist),
                    let gstVer = gstDict["CFBundleShortVersionString"] as? String {
                     next.gstreamerVersion = "v\(gstVer) (Full + FFmpeg)"
@@ -254,10 +266,11 @@ final class BottleUtilityViewModel: ObservableObject {
                 }
             }
 
-            let d3dMetalBin = "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib64/apple_gptk/external/D3DMetal.framework/D3DMetal"
+            let gptkBase = "\(cxAppPath)/Contents/SharedSupport/CrossOver/\(appleGptkSubdir(for: cxAppPath))"
+            let d3dMetalBin = "\(gptkBase)/external/D3DMetal.framework/D3DMetal"
             next.hasD3DMetal = fm.fileExists(atPath: d3dMetalBin)
             if next.hasD3DMetal {
-                let d3dPlist = "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib64/apple_gptk/external/D3DMetal.framework/Resources/Info.plist"
+                let d3dPlist = "\(gptkBase)/external/D3DMetal.framework/Resources/Info.plist"
                 if let d3dDict = NSDictionary(contentsOfFile: d3dPlist),
                    let ver = d3dDict["CFBundleShortVersionString"] as? String {
                     next.d3dMetalVersion = "v\(ver)"
@@ -332,13 +345,14 @@ final class BottleUtilityViewModel: ObservableObject {
         let btlPath = bottlesPath
         let cxShellPath = Self.shellQuoted(cxPath)
         let bottleShellPath = Self.shellQuoted(btlPath)
+        let runtimeSubdir = Self.runtimeLibSubdir(for: cxPath)
 
         Task.detached {
             let script = """
             set -e
             setopt NULL_GLOB NO_NOMATCH
             CX_APP=\(cxShellPath)
-            LIB64="$CX_APP/Contents/SharedSupport/CrossOver/lib64"
+            LIB_RUNTIME="$CX_APP/Contents/SharedSupport/CrossOver/\(runtimeSubdir)"
             WINE_UNIX="$CX_APP/Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix"
             DXMT_DIR="$CX_APP/Contents/SharedSupport/CrossOver/lib/dxmt"
             DXVK_DIR="$CX_APP/Contents/SharedSupport/CrossOver/lib/dxvk"
@@ -358,19 +372,20 @@ final class BottleUtilityViewModel: ObservableObject {
                     GST_TAG="1.28.1"
                 fi
                 GST_URL="https://github.com/Sikarugir-App/gstreamer/releases/download/${GST_TAG}/gstreamer-1.0-${GST_TAG}-x86_64.tar.xz"
-                echo "Downloading & extracting GStreamer ${GST_TAG} (with FFmpeg/libav)..."
-                rm -rf "$LIB64/GStreamer.framework"
-                curl -fL "$GST_URL" | tar -xJ -C "$LIB64/"
+                echo "Downloading & extracting GStreamer ${GST_TAG} (with FFmpeg/libav) into \(runtimeSubdir)..."
+                mkdir -p "$LIB_RUNTIME"
+                rm -rf "$LIB_RUNTIME/GStreamer.framework"
+                curl -fL "$GST_URL" | tar -xJ -C "$LIB_RUNTIME/"
 
                 echo "Cleaning conflicting stock GStreamer/GLib libraries & linking plugins..."
-                cd "$LIB64"
+                cd "$LIB_RUNTIME"
                 rm -f libgst*.dylib libglib-2.0*.dylib libgobject-2.0*.dylib libgio-2.0*.dylib libgmodule-2.0*.dylib libgthread-2.0*.dylib libpcre2*.dylib libintl*.dylib libffi*.dylib 2>/dev/null || true
                 rm -rf gstreamer-1.0
                 ln -s "GStreamer.framework/Versions/Current/lib/gstreamer-1.0" gstreamer-1.0
 
                 echo "Linking winegstreamer.so to GStreamer.framework..."
                 if ! otool -l "$WINE_UNIX/winegstreamer.so" | grep -q "GStreamer.framework/Versions/Current/lib"; then
-                    install_name_tool -add_rpath "@loader_path/../../../lib64/GStreamer.framework/Versions/Current/lib" "$WINE_UNIX/winegstreamer.so"
+                    install_name_tool -add_rpath "@loader_path/../../../\(runtimeSubdir)/GStreamer.framework/Versions/Current/lib" "$WINE_UNIX/winegstreamer.so"
                 else
                     echo "winegstreamer.so rpath already configured."
                 fi
@@ -566,6 +581,7 @@ final class BottleUtilityViewModel: ObservableObject {
         let cxPath = cxAppPath
         let backupDir = Self.gptkBackupDir(for: cxPath)
         let dmgPath = dmgURL.path
+        let gptkSubdir = Self.appleGptkSubdir(for: cxPath)
 
         Task.detached {
             let quotedCX = Self.shellQuoted(cxPath)
@@ -578,7 +594,7 @@ final class BottleUtilityViewModel: ObservableObject {
             CX_APP=\(quotedCX)
             DMG_PATH=\(quotedDMG)
             BACKUP_DIR=\(quotedBackup)
-            TARGET_GPTK="$CX_APP/Contents/SharedSupport/CrossOver/lib64/apple_gptk"
+            TARGET_GPTK="$CX_APP/Contents/SharedSupport/CrossOver/\(gptkSubdir)"
 
             OUTER_MOUNT=$(mktemp -d /tmp/bottleutility_gptk_outer.XXXXXX)
             INNER_MOUNT=""
@@ -672,6 +688,7 @@ final class BottleUtilityViewModel: ObservableObject {
 
         let cxPath = cxAppPath
         let backupDir = Self.gptkBackupDir(for: cxPath)
+        let gptkSubdir = Self.appleGptkSubdir(for: cxPath)
 
         Task.detached {
             let quotedCX = Self.shellQuoted(cxPath)
@@ -680,7 +697,7 @@ final class BottleUtilityViewModel: ObservableObject {
             set -e
             CX_APP=\(quotedCX)
             BACKUP_DIR=\(quotedBackup)
-            TARGET_GPTK="$CX_APP/Contents/SharedSupport/CrossOver/lib64/apple_gptk"
+            TARGET_GPTK="$CX_APP/Contents/SharedSupport/CrossOver/\(gptkSubdir)"
 
             if [ ! -d "$BACKUP_DIR/external" ] || [ ! -d "$BACKUP_DIR/wine" ]; then
                 echo "[Error] No stock D3DMetal backup found at $BACKUP_DIR."
