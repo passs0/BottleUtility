@@ -46,10 +46,14 @@ RE9_DIR="$(dirname "$RE9_EXE")"
 echo "✅ Found Resident Evil Requiem in bottle: $BOTTLE_NAME"
 echo "   Game directory: $RE9_DIR"
 
-# 2. Install focus_and_hide_cursor.sh
+# 2. Build and install native re9_focus helper & focus_and_hide_cursor.sh
+if command -v swiftc >/dev/null 2>&1 && [[ -f "$SCRIPT_DIR/src/re9_focus.swift" ]]; then
+  swiftc -Osize -framework Cocoa "$SCRIPT_DIR/src/re9_focus.swift" -o "$TARGET_BOTTLE/re9_focus"
+  chmod +x "$TARGET_BOTTLE/re9_focus"
+fi
 cp "$SCRIPT_DIR/scripts/focus_and_hide_cursor.sh" "$TARGET_BOTTLE/focus_and_hide_cursor.sh"
 chmod +x "$TARGET_BOTTLE/focus_and_hide_cursor.sh"
-echo "✅ Installed focus_and_hide_cursor.sh (auto-focus window & auto-hide cursor)"
+echo "✅ Installed native re9_focus helper & focus_and_hide_cursor.sh (auto-focus window & auto-hide cursor)"
 
 # 3. Configure cxbottle.conf (D3DM_ENABLE_METALFX=0, WINEMSYNC=1, ROSETTA_ADVERTISE_AVX=1)
 if [[ -f "$TARGET_BOTTLE/cxbottle.conf" ]]; then
