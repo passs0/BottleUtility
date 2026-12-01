@@ -53,88 +53,118 @@ echo "✅ Installed focus_and_hide_cursor.sh (auto-focus window & auto-hide curs
 
 # 3. Configure cxbottle.conf (D3DM_ENABLE_METALFX=0, WINEMSYNC=1, ROSETTA_ADVERTISE_AVX=1)
 if [[ -f "$TARGET_BOTTLE/cxbottle.conf" ]]; then
-  python3 - "$TARGET_BOTTLE/cxbottle.conf" <<'PY'
-import sys, re
+  swift -module-cache-path /tmp/clang-module-cache - "$TARGET_BOTTLE/cxbottle.conf" <<'SWIFT'
+import Foundation
 
-path = sys.argv[1]
-with open(path, "r", encoding="utf-8", errors="ignore") as f:
-    text = f.read()
+let path = CommandLine.arguments[1]
+let data = try Data(contentsOf: URL(fileURLWithPath: path))
+var text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
 
-env_Settings = {
-    "D3DM_ENABLE_METALFX": "0",
-    "WINEMSYNC": "1",
-    "ROSETTA_ADVERTISE_AVX": "1",
+let envSettings: [(String, String)] = [
+    ("D3DM_ENABLE_METALFX", "0"),
+    ("WINEMSYNC", "1"),
+    ("ROSETTA_ADVERTISE_AVX", "1"),
+]
+
+if !text.contains("[EnvironmentVariables]") {
+    text += "\n[EnvironmentVariables]\n"
 }
 
-if "[EnvironmentVariables]" not in text:
-    text += "\n[EnvironmentVariables]\n"
+for (k, v) in envSettings {
+    let pattern = "^\"" + NSRegularExpression.escapedPattern(for: k) + "\"\\s*=\\s*\".*?\""
+    let regex = try NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines])
+    let range = NSRange(text.startIndex..., in: text)
+    let replacement = "\"\(k)\" = \"\(v)\""
+    if regex.firstMatch(in: text, options: [], range: range) != nil {
+        text = regex.stringByReplacingMatches(
+            in: text,
+            options: [],
+            range: range,
+            withTemplate: NSRegularExpression.escapedTemplate(for: replacement)
+        )
+    } else if let headerRange = text.range(of: "[EnvironmentVariables]") {
+        text.replaceSubrange(headerRange, with: "[EnvironmentVariables]\n\(replacement)")
+    }
+}
 
-for k, v in env_Settings.items():
-    pattern = rf'^"{re.escape(k)}"\s*=\s*".*?"'
-    replacement = f'"{k}" = "{v}"'
-    if re.search(pattern, text, flags=re.MULTILINE):
-        text = re.sub(pattern, replacement, text, flags=re.MULTILINE)
-    else:
-        text = text.replace("[EnvironmentVariables]", f'[EnvironmentVariables]\n"{k}" = "{v}"', 1)
-
-with open(path, "w", encoding="utf-8") as f:
-    f.write(text)
-PY
+try text.write(toFile: path, atomically: true, encoding: .utf8)
+SWIFT
   echo "✅ Updated cxbottle.conf (D3DM_ENABLE_METALFX=0, WINEMSYNC=1, ROSETTA_ADVERTISE_AVX=1)"
 fi
 
 # 4. Configure Bluetooth DualSense controller support in system.reg (DisableHidraw=1)
 if [[ -f "$TARGET_BOTTLE/system.reg" ]]; then
-  python3 - "$TARGET_BOTTLE/system.reg" <<'PY'
-import sys, re
+  swift -module-cache-path /tmp/clang-module-cache - "$TARGET_BOTTLE/system.reg" <<'SWIFT'
+import Foundation
 
-path = sys.argv[1]
-with open(path, "r", encoding="utf-8", errors="ignore") as f:
-    text = f.read()
+let path = CommandLine.arguments[1]
+let data = try Data(contentsOf: URL(fileURLWithPath: path))
+var text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
 
-section = r"[System\\CurrentControlSet\\Services\\winebus]"
-if section in text:
-    idx = text.index(section)
-    next_sec = text.find("\n[", idx + len(section))
-    block = text[idx:next_sec] if next_sec != -1 else text[idx:]
-    if '"DisableHidraw"' in block:
-        new_block = re.sub(r'"DisableHidraw"=dword:[0-9a-fA-F]+', '"DisableHidraw"=dword:00000001', block)
-    else:
-        new_block = block.rstrip() + '\n"DisableHidraw"=dword:00000001\n\n'
-    text = (text[:idx] + new_block + text[next_sec:]) if next_sec != -1 else (text[:idx] + new_block)
-else:
-    text += f'\n{section} 1700000000\n"DisableHidraw"=dword:00000001\n'
+let section = "[System\\\\CurrentControlSet\\\\Services\\\\winebus]"
+if let secRange = text.range(of: section) {
+    let nextStart = text.range(of: "\n[", range: secRange.upperBound..<text.endIndex)?.lowerBound
+    let blockEnd = nextStart ?? text.endIndex
+    var block = String(text[secRange.lowerBound..<blockEnd])
+    if block.contains("\"DisableHidraw\"") {
+        block = block.replacingOccurrences(
+            of: "\"DisableHidraw\"=dword:[0-9a-fA-F]+",
+            with: "\"DisableHidraw\"=dword:00000001",
+            options: .regularExpression
+        )
+    } else {
+        let trimmed = block.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        block = trimmed + "\n\"DisableHidraw\"=dword:00000001\n\n"
+    }
+    text.replaceSubrange(secRange.lowerBound..<blockEnd, with: block)
+} else {
+    text += "\n\(section) 1700000000\n\"DisableHidraw\"=dword:00000001\n"
+}
 
-with open(path, "w", encoding="utf-8") as f:
-    f.write(text)
-PY
+try text.write(toFile: path, atomically: true, encoding: .utf8)
+SWIFT
   echo "✅ Enabled Bluetooth PS5 DualSense controller in system.reg (DisableHidraw=1)"
 fi
 
 # 5. Enable RetinaMode="y" in user.reg for crisp Retina text/UI paired with FSR1 Performance
 if [[ -f "$TARGET_BOTTLE/user.reg" ]]; then
-  python3 - "$TARGET_BOTTLE/user.reg" <<'PY'
-import sys, re
+  swift -module-cache-path /tmp/clang-module-cache - "$TARGET_BOTTLE/user.reg" <<'SWIFT'
+import Foundation
 
-path = sys.argv[1]
-with open(path, "r", encoding="utf-8", errors="ignore") as f:
-    text = f.read()
+let path = CommandLine.arguments[1]
+let data = try Data(contentsOf: URL(fileURLWithPath: path))
+var text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
 
-section = r"[Software\\Wine\\Mac Driver]"
-if section in text:
-    idx = text.index(section)
-    next_sec = text.find("\n[", idx + len(section))
-    block = text[idx:next_sec] if next_sec != -1 else text[idx:]
-    block = re.sub(r'^"CaptureDisplaysForFullscreen"=".*?"\n?', '', block, flags=re.MULTILINE)
-    if '"RetinaMode"' in block:
-        block = re.sub(r'"RetinaMode"=".*?"', '"RetinaMode"="y"', block)
-    else:
-        block = block.rstrip() + '\n"RetinaMode"="y"\n\n'
-    text = (text[:idx] + block + text[next_sec:]) if next_sec != -1 else (text[:idx] + block)
+let section = "[Software\\\\Wine\\\\Mac Driver]"
+if let secRange = text.range(of: section) {
+    let nextStart = text.range(of: "\n[", range: secRange.upperBound..<text.endIndex)?.lowerBound
+    let blockEnd = nextStart ?? text.endIndex
+    var block = String(text[secRange.lowerBound..<blockEnd])
+    let captureRegex = try NSRegularExpression(
+        pattern: "^\"CaptureDisplaysForFullscreen\"=\".*?\"\\n?",
+        options: [.anchorsMatchLines]
+    )
+    block = captureRegex.stringByReplacingMatches(
+        in: block,
+        options: [],
+        range: NSRange(block.startIndex..., in: block),
+        withTemplate: ""
+    )
+    if block.contains("\"RetinaMode\"") {
+        block = block.replacingOccurrences(
+            of: "\"RetinaMode\"=\".*?\"",
+            with: "\"RetinaMode\"=\"y\"",
+            options: .regularExpression
+        )
+    } else {
+        let trimmed = block.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        block = trimmed + "\n\"RetinaMode\"=\"y\"\n\n"
+    }
+    text.replaceSubrange(secRange.lowerBound..<blockEnd, with: block)
+}
 
-with open(path, "w", encoding="utf-8") as f:
-    f.write(text)
-PY
+try text.write(toFile: path, atomically: true, encoding: .utf8)
+SWIFT
   echo "✅ Verified Wine Mac Driver settings in user.reg (RetinaMode=\"y\")"
 fi
 
@@ -144,82 +174,104 @@ P_CORES="$(sysctl -n hw.perflevel0.logicalcpu 2>/dev/null || echo 6)"
 [[ "$P_CORES" =~ ^[0-9]+$ ]] || P_CORES=6
 
 if [[ -f "$CONFIG_INI" ]]; then
-  python3 - "$CONFIG_INI" "$SCRIPT_DIR/config/config.ini" "$P_CORES" <<'PY'
-import sys, re
+  swift -module-cache-path /tmp/clang-module-cache - "$CONFIG_INI" "$SCRIPT_DIR/config/config.ini" "$P_CORES" <<'SWIFT'
+import Foundation
 
-target_path, ref_path, p_cores = sys.argv[1], sys.argv[2], sys.argv[3]
+let targetPath = CommandLine.arguments[1]
+let refPath = CommandLine.arguments[2]
+let pCores = CommandLine.arguments[3]
 
-def parse_sections(path):
-    sections = {}
-    order = []
-    cur = None
-    with open(path, "r", encoding="utf-8", errors="ignore") as f:
-        for raw in f:
-            line = raw.strip()
-            if not line:
-                continue
-            if line.startswith("[") and line.endswith("]"):
-                cur = line
-                if cur not in sections:
-                    sections[cur] = []
-                    order.append(cur)
-            elif cur is not None and "=" in line:
-                k, v = line.split("=", 1)
-                sections[cur].append((k, v))
-    return order, sections
+func parseSections(_ path: String) throws -> ([String], [String: [(String, String)]]) {
+    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+    let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+    var sections: [String: [(String, String)]] = [:]
+    var order: [String] = []
+    var current: String? = nil
 
-t_order, t_sec = parse_sections(target_path)
-r_order, r_sec = parse_sections(ref_path)
+    for raw in text.components(separatedBy: .newlines) {
+        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if line.isEmpty { continue }
+        if line.hasPrefix("[") && line.hasSuffix("]") {
+            current = line
+            if sections[line] == nil {
+                sections[line] = []
+                order.append(line)
+            }
+        } else if let cur = current, let eq = line.firstIndex(of: "=") {
+            let k = String(line[..<eq])
+            let v = String(line[line.index(after: eq)...])
+            sections[cur, default: []].append((k, v))
+        }
+    }
+    return (order, sections)
+}
 
-# Pick best FullScreenDisplayMode from the user's actual [Render/Display] modes (highest refresh at ~1512x982 or highest available <= 1920)
-best_mode = None
-if "[Render/Display]" in t_sec:
-    modes = {}
-    for k, v in t_sec["[Render/Display]"]:
-        m = re.match(r"DisplayMode(\d+)_(Width|Height|RefreshRateNumerator|RefreshRateDenominator)$", k)
-        if m:
-            idx, field = int(m.group(1)), m.group(2)
-            modes.setdefault(idx, {})[field] = int(v)
-    candidates = []
-    for idx, info in modes.items():
-        w = info.get("Width", 0)
-        h = info.get("Height", 0)
-        num = info.get("RefreshRateNumerator", 60000)
-        den = max(info.get("RefreshRateDenominator", 1000), 1)
-        hz = num / den
-        if 1280 <= w <= 1920 and h >= 720:
-            # Prefer 1920x1200 (RetinaMode=y) or 1512x982, otherwise largest clean mode <= 1920 at highest refresh
-            pref = 2 if (w == 1920 and h == 1200) else (1 if (w == 1512 and h == 982) else 0)
+var (tOrder, tSec) = try parseSections(targetPath)
+let (_, rSec) = try parseSections(refPath)
+
+var bestMode: String? = nil
+if let displayEntries = tSec["[Render/Display]"] {
+    let modeRegex = try NSRegularExpression(
+        pattern: "^DisplayMode(\\d+)_(Width|Height|RefreshRateNumerator|RefreshRateDenominator)$"
+    )
+    var modes: [Int: [String: Int]] = [:]
+    for (k, v) in displayEntries {
+        let range = NSRange(k.startIndex..., in: k)
+        if let m = modeRegex.firstMatch(in: k, options: [], range: range),
+           let r1 = Range(m.range(at: 1), in: k),
+           let r2 = Range(m.range(at: 2), in: k),
+           let idx = Int(k[r1]),
+           let intVal = Int(v) {
+            modes[idx, default: [:]][String(k[r2])] = intVal
+        }
+    }
+    var candidates: [(pref: Int, area: Int, hz: Double, idx: Int)] = []
+    for (idx, info) in modes {
+        let w = info["Width"] ?? 0
+        let h = info["Height"] ?? 0
+        let num = info["RefreshRateNumerator"] ?? 60000
+        let den = max(info["RefreshRateDenominator"] ?? 1000, 1)
+        let hz = Double(num) / Double(den)
+        if w >= 1280 && w <= 1920 && h >= 720 {
+            let pref = (w == 1920 && h == 1200) ? 2 : ((w == 1512 && h == 982) ? 1 : 0)
             candidates.append((pref, w * h, hz, idx))
-    if candidates:
-        candidates.sort()
-        best_mode = str(candidates[-1][3])
+        }
+    }
+    if let best = candidates.max(by: { ($0.pref, $0.area, $0.hz, $0.idx) < ($1.pref, $1.area, $1.hz, $1.idx) }) {
+        bestMode = String(best.idx)
+    }
+}
 
-# Replace [GameOption], [Render], [RenderConfig], [RenderDeviceDirectX12] from reference
-# while preserving hardware-specific [Render/Adapter] and [Render/Display]
-for sec in ["[GameOption]", "[Render]", "[RenderConfig]", "[RenderDeviceDirectX12]"]:
-    if sec in r_sec:
-        updated = []
-        for k, v in r_sec[sec]:
-            if sec == "[Render]" and k == "ParallelBuildProcessorCount":
-                updated.append((k, p_cores))
-            elif sec == "[RenderConfig]" and k == "FullScreenDisplayMode" and best_mode is not None:
-                updated.append((k, best_mode))
-            else:
+for sec in ["[GameOption]", "[Render]", "[RenderConfig]", "[RenderDeviceDirectX12]"] {
+    if let entries = rSec[sec] {
+        var updated: [(String, String)] = []
+        for (k, v) in entries {
+            if sec == "[Render]" && k == "ParallelBuildProcessorCount" {
+                updated.append((k, pCores))
+            } else if sec == "[RenderConfig]" && k == "FullScreenDisplayMode", let bm = bestMode {
+                updated.append((k, bm))
+            } else {
                 updated.append((k, v))
-        t_sec[sec] = updated
-        if sec not in t_order:
-            t_order.append(sec)
+            }
+        }
+        tSec[sec] = updated
+        if !tOrder.contains(sec) {
+            tOrder.append(sec)
+        }
+    }
+}
 
-out_lines = []
-for sec in t_order:
-    out_lines.append(sec)
-    for k, v in t_sec[sec]:
-        out_lines.append(f"{k}={v}")
+var outLines: [String] = []
+for sec in tOrder {
+    outLines.append(sec)
+    for (k, v) in tSec[sec] ?? [] {
+        outLines.append("\(k)=\(v)")
+    }
+}
 
-with open(target_path, "w", encoding="utf-8", newline="\r\n") as f:
-    f.write("\n".join(out_lines) + "\n")
-PY
+let output = outLines.joined(separator: "\r\n") + "\r\n"
+try output.write(toFile: targetPath, atomically: true, encoding: .utf8)
+SWIFT
   echo "✅ Applied optimized graphics, FullScreen cursor capture & P-core ($P_CORES) profile in config.ini"
 else
   cp "$SCRIPT_DIR/config/config.ini" "$CONFIG_INI"

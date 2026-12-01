@@ -127,57 +127,77 @@ echo "✅ Configured CrossOver launcher shortcuts (-dx11 + ${RES_X}x${RES_Y} + A
 GUS_INI="$TARGET_BOTTLE/drive_c/users/crossover/AppData/Local/SilentHill2/Saved/Config/Windows/GameUserSettings.ini"
 if [[ -f "$GUS_INI" ]]; then
   chmod 666 "$GUS_INI" 2>/dev/null || true
-  python3 -c '
-import sys, re
-p = sys.argv[1]
-rx = sys.argv[2]
-ry = sys.argv[3]
-with open(p, "rb") as f:
-    data = f.read().decode("utf-8", errors="ignore")
+  swift -module-cache-path /tmp/clang-module-cache - "$GUS_INI" "$RES_X" "$RES_Y" <<'SWIFT'
+import Foundation
 
-scalability = """[ScalabilityGroups]
-sg.ResolutionQuality=100
-sg.ViewDistanceQuality=1
-sg.AntiAliasingQuality=2
-sg.ShadowQuality=0
-sg.GlobalIlluminationQuality=1
-sg.ReflectionQuality=1
-sg.PostProcessQuality=1
-sg.TextureQuality=1
-sg.EffectsQuality=1
-sg.FoliageQuality=1
-sg.ShadingQuality=2"""
+let p = CommandLine.arguments[1]
+let rx = CommandLine.arguments[2]
+let ry = CommandLine.arguments[3]
+let raw = try Data(contentsOf: URL(fileURLWithPath: p))
+var data = String(data: raw, encoding: .utf8) ?? String(decoding: raw, as: UTF8.self)
 
-data = re.sub(r"\[ScalabilityGroups\][\r\n]+(?:sg\.[^\r\n]+[\r\n]+)*", scalability + "\r\n", data)
-data = data.replace("FpsCap=Fps60", "FpsCap=Fps30").replace("FpsCap=Unlimited", "FpsCap=Fps30")
-data = data.replace("FrameRateLimit=60.000000", "FrameRateLimit=30.000000").replace("FrameRateLimit=0.000000", "FrameRateLimit=30.000000")
-data = data.replace("bUseVSync=False", "bUseVSync=True")
-data = data.replace("(\"VSync\", 0)", "(\"VSync\", 1)")
-data = data.replace("VSync=False", "VSync=True")
-data = data.replace("(\"FpsCap\", 1)", "(\"FpsCap\", 0)")
-data = data.replace("(\"Adv_ShadowQuality\", 2)", "(\"Adv_ShadowQuality\", 0)")
-data = data.replace("(\"Adv_EffectsQuality\", 2)", "(\"Adv_EffectsQuality\", 1)")
-data = data.replace("(\"Adv_ShadersQuality\", 1)", "(\"Adv_ShadersQuality\", 2)")
-data = data.replace("(\"Adv_Quality\", 2)", "(\"Adv_Quality\", 1)")
-data = data.replace("(\"Adv_LensFlares\", 2)", "(\"Adv_LensFlares\", 0)")
-data = data.replace("(\"Adv_TextureQuality\", 2)", "(\"Adv_TextureQuality\", 1)")
-data = data.replace("sg.TextureQuality=2", "sg.TextureQuality=1")
-data = re.sub(r"Resolution=\(X=[0-9]+,Y=[0-9]+\)", f"Resolution=(X={rx},Y={ry})", data)
-data = re.sub(r"ResolutionSizeX=[0-9]+", f"ResolutionSizeX={rx}", data)
-data = re.sub(r"ResolutionSizeY=[0-9]+", f"ResolutionSizeY={ry}", data)
-data = re.sub(r"LastUserConfirmedResolutionSizeX=[0-9]+", f"LastUserConfirmedResolutionSizeX={rx}", data)
-data = re.sub(r"LastUserConfirmedResolutionSizeY=[0-9]+", f"LastUserConfirmedResolutionSizeY={ry}", data)
-data = re.sub(r"DesiredScreenWidth=[0-9]+", f"DesiredScreenWidth={rx}", data)
-data = re.sub(r"DesiredScreenHeight=[0-9]+", f"DesiredScreenHeight={ry}", data)
-data = re.sub(r"LastUserConfirmedDesiredScreenWidth=[0-9]+", f"LastUserConfirmedDesiredScreenWidth={rx}", data)
-data = re.sub(r"LastUserConfirmedDesiredScreenHeight=[0-9]+", f"LastUserConfirmedDesiredScreenHeight={ry}", data)
-data = re.sub(r"FullscreenMode=[0-9]+", "FullscreenMode=1", data)
-data = re.sub(r"LastConfirmedFullscreenMode=[0-9]+", "LastConfirmedFullscreenMode=1", data)
-data = re.sub(r"PreferredFullscreenMode=[0-9]+", "PreferredFullscreenMode=1", data)
+let scalability = [
+    "[ScalabilityGroups]",
+    "sg.ResolutionQuality=100",
+    "sg.ViewDistanceQuality=1",
+    "sg.AntiAliasingQuality=2",
+    "sg.ShadowQuality=0",
+    "sg.GlobalIlluminationQuality=1",
+    "sg.ReflectionQuality=1",
+    "sg.PostProcessQuality=1",
+    "sg.TextureQuality=1",
+    "sg.EffectsQuality=1",
+    "sg.FoliageQuality=1",
+    "sg.ShadingQuality=2",
+].joined(separator: "\r\n")
 
-with open(p, "wb") as f:
-    f.write(data.encode("utf-8"))
-' "$GUS_INI" "$RES_X" "$RES_Y"
+data = data.replacingOccurrences(
+    of: "\\[ScalabilityGroups\\][\\r\\n]+(?:sg\\.[^\\r\\n]+[\\r\\n]+)*",
+    with: scalability + "\r\n",
+    options: .regularExpression
+)
+
+let literalReplacements: [(String, String)] = [
+    ("FpsCap=Fps60", "FpsCap=Fps30"),
+    ("FpsCap=Unlimited", "FpsCap=Fps30"),
+    ("FrameRateLimit=60.000000", "FrameRateLimit=30.000000"),
+    ("FrameRateLimit=0.000000", "FrameRateLimit=30.000000"),
+    ("bUseVSync=False", "bUseVSync=True"),
+    ("(\"VSync\", 0)", "(\"VSync\", 1)"),
+    ("VSync=False", "VSync=True"),
+    ("(\"FpsCap\", 1)", "(\"FpsCap\", 0)"),
+    ("(\"Adv_ShadowQuality\", 2)", "(\"Adv_ShadowQuality\", 0)"),
+    ("(\"Adv_EffectsQuality\", 2)", "(\"Adv_EffectsQuality\", 1)"),
+    ("(\"Adv_ShadersQuality\", 1)", "(\"Adv_ShadersQuality\", 2)"),
+    ("(\"Adv_Quality\", 2)", "(\"Adv_Quality\", 1)"),
+    ("(\"Adv_LensFlares\", 2)", "(\"Adv_LensFlares\", 0)"),
+    ("(\"Adv_TextureQuality\", 2)", "(\"Adv_TextureQuality\", 1)"),
+    ("sg.TextureQuality=2", "sg.TextureQuality=1"),
+]
+for (from, to) in literalReplacements {
+    data = data.replacingOccurrences(of: from, with: to)
+}
+
+let regexReplacements: [(String, String)] = [
+    ("Resolution=\\(X=[0-9]+,Y=[0-9]+\\)", "Resolution=(X=\(rx),Y=\(ry))"),
+    ("ResolutionSizeX=[0-9]+", "ResolutionSizeX=\(rx)"),
+    ("ResolutionSizeY=[0-9]+", "ResolutionSizeY=\(ry)"),
+    ("LastUserConfirmedResolutionSizeX=[0-9]+", "LastUserConfirmedResolutionSizeX=\(rx)"),
+    ("LastUserConfirmedResolutionSizeY=[0-9]+", "LastUserConfirmedResolutionSizeY=\(ry)"),
+    ("DesiredScreenWidth=[0-9]+", "DesiredScreenWidth=\(rx)"),
+    ("DesiredScreenHeight=[0-9]+", "DesiredScreenHeight=\(ry)"),
+    ("LastUserConfirmedDesiredScreenWidth=[0-9]+", "LastUserConfirmedDesiredScreenWidth=\(rx)"),
+    ("LastUserConfirmedDesiredScreenHeight=[0-9]+", "LastUserConfirmedDesiredScreenHeight=\(ry)"),
+    ("FullscreenMode=[0-9]+", "FullscreenMode=1"),
+    ("LastConfirmedFullscreenMode=[0-9]+", "LastConfirmedFullscreenMode=1"),
+    ("PreferredFullscreenMode=[0-9]+", "PreferredFullscreenMode=1"),
+]
+for (pattern, replacement) in regexReplacements {
+    data = data.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
+}
+
+try data.write(toFile: p, atomically: true, encoding: .utf8)
+SWIFT
   chmod 444 "$GUS_INI"
   echo "✅ Applied 30 FPS cap, VSync, ${RES_X}x${RES_Y} resolution & scalability in GameUserSettings.ini (locked read-only)"
 fi
@@ -185,48 +205,66 @@ fi
 # Also update GFXSettings XML if present
 XML_SETTINGS="$TARGET_BOTTLE/drive_c/users/crossover/AppData/Local/SilentHill2/Saved/SaveGames/GFXSettings.SHProto-Win64-Shipping.xml"
 if [[ -f "$XML_SETTINGS" ]]; then
-  python3 -c '
-import sys, re
-p = sys.argv[1]
-rx = sys.argv[2]
-ry = sys.argv[3]
-with open(p, "rb") as f:
-    text = f.read().decode("utf-16", errors="ignore")
-text = text.replace("<OPTION Name=\"FPSCap\" Registered=\"True\" Type=\"Integer\" Value=\"1\">", "<OPTION Name=\"FPSCap\" Registered=\"True\" Type=\"Integer\" Value=\"0\">")
-text = text.replace("<OPTION Name=\"Adv_Quality\" Registered=\"True\" Type=\"Integer\" Value=\"2\">", "<OPTION Name=\"Adv_Quality\" Registered=\"True\" Type=\"Integer\" Value=\"1\">")
-text = text.replace("<OPTION Name=\"Adv_ShadowQuality\" Registered=\"True\" Type=\"Integer\" Value=\"2\">", "<OPTION Name=\"Adv_ShadowQuality\" Registered=\"True\" Type=\"Integer\" Value=\"0\">")
-text = text.replace("<OPTION Name=\"Adv_EffectsQuality\" Registered=\"True\" Type=\"Integer\" Value=\"2\">", "<OPTION Name=\"Adv_EffectsQuality\" Registered=\"True\" Type=\"Integer\" Value=\"1\">")
-text = text.replace("<OPTION Name=\"Adv_ShadersQuality\" Registered=\"True\" Type=\"Integer\" Value=\"1\">", "<OPTION Name=\"Adv_ShadersQuality\" Registered=\"True\" Type=\"Integer\" Value=\"2\">")
-text = text.replace("<OPTION Name=\"Adv_LensFlares\" Registered=\"True\" Type=\"Integer\" Value=\"2\">", "<OPTION Name=\"Adv_LensFlares\" Registered=\"True\" Type=\"Integer\" Value=\"0\">")
-text = text.replace("<OPTION Name=\"Adv_TextureQuality\" Registered=\"True\" Type=\"Integer\" Value=\"2\">", "<OPTION Name=\"Adv_TextureQuality\" Registered=\"True\" Type=\"Integer\" Value=\"1\">")
-text = re.sub(r"<RESOLUTION Width=\"[0-9]+\" Height=\"[0-9]+\"", f"<RESOLUTION Width=\"{rx}\" Height=\"{ry}\"", text)
-with open(p, "wb") as f:
-    f.write(text.encode("utf-16"))
-' "$XML_SETTINGS" "$RES_X" "$RES_Y"
+  swift -module-cache-path /tmp/clang-module-cache - "$XML_SETTINGS" "$RES_X" "$RES_Y" <<'SWIFT'
+import Foundation
+
+let p = CommandLine.arguments[1]
+let rx = CommandLine.arguments[2]
+let ry = CommandLine.arguments[3]
+let raw = try Data(contentsOf: URL(fileURLWithPath: p))
+var text = String(data: raw, encoding: .utf16) ?? String(data: raw, encoding: .utf16LittleEndian) ?? ""
+
+let replacements: [(String, String)] = [
+    ("<OPTION Name=\"FPSCap\" Registered=\"True\" Type=\"Integer\" Value=\"1\">", "<OPTION Name=\"FPSCap\" Registered=\"True\" Type=\"Integer\" Value=\"0\">"),
+    ("<OPTION Name=\"Adv_Quality\" Registered=\"True\" Type=\"Integer\" Value=\"2\">", "<OPTION Name=\"Adv_Quality\" Registered=\"True\" Type=\"Integer\" Value=\"1\">"),
+    ("<OPTION Name=\"Adv_ShadowQuality\" Registered=\"True\" Type=\"Integer\" Value=\"2\">", "<OPTION Name=\"Adv_ShadowQuality\" Registered=\"True\" Type=\"Integer\" Value=\"0\">"),
+    ("<OPTION Name=\"Adv_EffectsQuality\" Registered=\"True\" Type=\"Integer\" Value=\"2\">", "<OPTION Name=\"Adv_EffectsQuality\" Registered=\"True\" Type=\"Integer\" Value=\"1\">"),
+    ("<OPTION Name=\"Adv_ShadersQuality\" Registered=\"True\" Type=\"Integer\" Value=\"1\">", "<OPTION Name=\"Adv_ShadersQuality\" Registered=\"True\" Type=\"Integer\" Value=\"2\">"),
+    ("<OPTION Name=\"Adv_LensFlares\" Registered=\"True\" Type=\"Integer\" Value=\"2\">", "<OPTION Name=\"Adv_LensFlares\" Registered=\"True\" Type=\"Integer\" Value=\"0\">"),
+    ("<OPTION Name=\"Adv_TextureQuality\" Registered=\"True\" Type=\"Integer\" Value=\"2\">", "<OPTION Name=\"Adv_TextureQuality\" Registered=\"True\" Type=\"Integer\" Value=\"1\">"),
+]
+for (from, to) in replacements {
+    text = text.replacingOccurrences(of: from, with: to)
+}
+text = text.replacingOccurrences(
+    of: "<RESOLUTION Width=\"[0-9]+\" Height=\"[0-9]+\"",
+    with: "<RESOLUTION Width=\"\(rx)\" Height=\"\(ry)\"",
+    options: .regularExpression
+)
+
+if let outData = text.data(using: .utf16) {
+    try outData.write(to: URL(fileURLWithPath: p), options: .atomic)
+}
+SWIFT
   echo "✅ Synchronized GFXSettings XML to ${RES_X}x${RES_Y} Medium/Low 30 FPS"
 fi
 
 # 6. Bypass "Select a Profile" prompt & apply stable UE5 SystemSettings overrides in Engine.ini
 ENGINE_INI="$TARGET_BOTTLE/drive_c/users/crossover/AppData/Local/SilentHill2/Saved/Config/Windows/Engine.ini"
 if [[ -f "$ENGINE_INI" ]]; then
-  python3 -c '
-import sys, re
-p = sys.argv[1]
-rx = sys.argv[2]
-ry = sys.argv[3]
-sp = sys.argv[4]
-with open(p, "rb") as f:
-    data = f.read().decode("utf-8", errors="ignore")
+  swift -module-cache-path /tmp/clang-module-cache - "$ENGINE_INI" "$RES_X" "$RES_Y" "$SCREEN_PERCENTAGE" <<'SWIFT'
+import Foundation
 
-if "[OnlineSubsystem]" not in data:
+let p = CommandLine.arguments[1]
+let rx = CommandLine.arguments[2]
+let ry = CommandLine.arguments[3]
+let sp = CommandLine.arguments[4]
+let raw = try Data(contentsOf: URL(fileURLWithPath: p))
+var data = String(data: raw, encoding: .utf8) ?? String(decoding: raw, as: UTF8.self)
+
+if !data.contains("[OnlineSubsystem]") {
     data += "\r\n[OnlineSubsystem]\r\nDefaultPlatformService=Null\r\nbAutoLogin=true\r\n\r\n[OnlineSubsystemSteam]\r\nbEnabled=false\r\n\r\n[OnlineSubsystemGOG]\r\nbEnabled=false\r\nbRequireBackendAuthorization=false\r\n"
+}
 
-data = re.sub(r"\[SystemSettings\][\r\n]+(?:[^\r\n\[]+[\r\n]+)*", "", data)
-data += f"\r\n[SystemSettings]\r\nr.SetRes={rx}x{ry}wf\r\nr.VSync=1\r\nr.ScreenPercentage={sp}\r\nr.VolumetricFog.GridPixelSizeFactor=16\r\nr.VolumetricFog.GridSizeZ=64\r\nr.VolumetricFog.HistoryMissSupersampleCount=4\r\nr.Lumen.ScreenProbeGather.DownsampleFactor=8\r\nr.Shadow.Virtual.Cache.MaxPageAge=64\r\nr.DepthOfFieldQuality=0\r\nr.motionblurquality=0\r\nr.SceneColorFringe.Max=0\r\nr.SceneColorFringeQuality=0\r\nr.FilmGrain=0\r\nr.Streaming.PoolSize=3072\r\nr.Streaming.LimitPoolSizeToVRAM=1\r\nr.Streaming.DefragDynamicBounds=1\r\nr.Streaming.HLODStrategy=2\r\nr.Streaming.FullyLoadUsedTextures=0\r\nr.Streaming.MaxTempMemoryAllowed=64\r\n"
+data = data.replacingOccurrences(
+    of: "\\[SystemSettings\\][\\r\\n]+(?:[^\\r\\n\\[]+[\\r\\n]+)*",
+    with: "",
+    options: .regularExpression
+)
+data += "\r\n[SystemSettings]\r\nr.SetRes=\(rx)x\(ry)wf\r\nr.VSync=1\r\nr.ScreenPercentage=\(sp)\r\nr.VolumetricFog.GridPixelSizeFactor=16\r\nr.VolumetricFog.GridSizeZ=64\r\nr.VolumetricFog.HistoryMissSupersampleCount=4\r\nr.Lumen.ScreenProbeGather.DownsampleFactor=8\r\nr.Shadow.Virtual.Cache.MaxPageAge=64\r\nr.DepthOfFieldQuality=0\r\nr.motionblurquality=0\r\nr.SceneColorFringe.Max=0\r\nr.SceneColorFringeQuality=0\r\nr.FilmGrain=0\r\nr.Streaming.PoolSize=3072\r\nr.Streaming.LimitPoolSizeToVRAM=1\r\nr.Streaming.DefragDynamicBounds=1\r\nr.Streaming.HLODStrategy=2\r\nr.Streaming.FullyLoadUsedTextures=0\r\nr.Streaming.MaxTempMemoryAllowed=64\r\n"
 
-with open(p, "wb") as f:
-    f.write(data.encode("utf-8"))
-' "$ENGINE_INI" "$RES_X" "$RES_Y" "$SCREEN_PERCENTAGE"
+try data.write(toFile: p, atomically: true, encoding: .utf8)
+SWIFT
   echo "✅ Configured offline profile auto-login & stable UE5 SystemSettings in Engine.ini (${RES_X}x${RES_Y} @ ${SCREEN_PERCENTAGE}% TSR)"
 fi
 
