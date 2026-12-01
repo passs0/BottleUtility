@@ -49,7 +49,7 @@ EOF
 if [ -d "assets/BottleUtility.icon.xcassets" ]; then
     if xcrun --find actool >/dev/null 2>&1; then
         echo "🎨 Compiling the Light, Dark, Clear, and Tinted app icon variants..."
-        PARTIAL_PLIST="$(mktemp "${APP_BUNDLE}/icon-partial.XXXXXX")"
+        PARTIAL_PLIST="$(mktemp "${BUILD_DIR}/icon-partial.XXXXXX")"
         xcrun actool "assets/BottleUtility.icon.xcassets" \
             --compile "${APP_BUNDLE}/Contents/Resources" \
             --platform macosx \
@@ -57,7 +57,7 @@ if [ -d "assets/BottleUtility.icon.xcassets" ]; then
             --app-icon BottleUtility \
             --output-partial-info-plist "$PARTIAL_PLIST" \
             --output-format human-readable-text
-        /usr/libexec/PlistBuddy -c "Merge $PARTIAL_PLIST" "${APP_BUNDLE}/Contents/Info.plist"
+        /usr/libexec/PlistBuddy -c "Merge \"${PARTIAL_PLIST}\"" "${APP_BUNDLE}/Contents/Info.plist"
         rm -f "$PARTIAL_PLIST"
     elif [ "${CI:-}" = "true" ]; then
         echo "Error: Xcode with actool is required to build the dynamic app icon." >&2
