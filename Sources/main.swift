@@ -60,6 +60,36 @@ struct CrossOverInstallation: Identifiable, Hashable, Sendable {
     }
 }
 
+struct GitHubAsset: Decodable {
+    let name: String
+    let browserDownloadURL: URL
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case browserDownloadURL = "browser_download_url"
+    }
+}
+
+struct GitHubRelease: Decodable {
+    let tagName: String
+    let assets: [GitHubAsset]
+
+    enum CodingKeys: String, CodingKey {
+        case tagName = "tag_name"
+        case assets
+    }
+}
+
+enum BottleUtilityError: LocalizedError {
+    case message(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .message(let text): return text
+        }
+    }
+}
+
 // MARK: - View Model
 
 @MainActor
@@ -165,10 +195,6 @@ final class BottleUtilityViewModel: ObservableObject {
             let rightIsPreview = rhs.displayName.localizedCaseInsensitiveContains("Preview")
             return leftIsPreview == rightIsPreview ? lhs.path < rhs.path : !leftIsPreview
         }
-    }
-
-    nonisolated static func shellQuoted(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     nonisolated static func runtimeLibSubdir(for cxAppPath: String) -> String {
@@ -330,12 +356,33 @@ final class BottleUtilityViewModel: ObservableObject {
 
     // MARK: - Actions
 
-    func runPatch() {
+    private func performBackgroundTask(_ work: @escaping () async throws -> Void) {
         guard !isBusy else { return }
         isBusy = true
         logs.removeAll()
-        appendLog("Starting Bottle Utility patch on \(selectedCrossOverName).app...")
 
+        Task.detached {
+            do {
+                try await work()
+            } catch {
+                await MainActor.run {
+                    self.appendLog("[Error] \(error.localizedDescription)")
+                }
+            }
+            await MainActor.run {
+                self.isBusy = false
+                self.refreshStatus()
+            }
+        }
+    }
+
+    nonisolated private func log(_ message: String) async {
+        await MainActor.run {
+            self.appendLog(message)
+        }
+    }
+
+    func runPatch() {
         let doGst = updateGStreamer
         let doDxmt = updateDXMT
         let doDxvk = updateDXVK
@@ -343,112 +390,114 @@ final class BottleUtilityViewModel: ObservableObject {
         let cxPath = cxAppPath
         let cxName = selectedCrossOverName
         let btlPath = bottlesPath
-        let cxShellPath = Self.shellQuoted(cxPath)
-        let bottleShellPath = Self.shellQuoted(btlPath)
         let runtimeSubdir = Self.runtimeLibSubdir(for: cxPath)
 
-        Task.detached {
-            let script = """
-            set -e
-            setopt NULL_GLOB NO_NOMATCH
-            CX_APP=\(cxShellPath)
-            LIB_RUNTIME="$CX_APP/Contents/SharedSupport/CrossOver/\(runtimeSubdir)"
-            WINE_UNIX="$CX_APP/Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix"
-            DXMT_DIR="$CX_APP/Contents/SharedSupport/CrossOver/lib/dxmt"
-            DXVK_DIR="$CX_APP/Contents/SharedSupport/CrossOver/lib/dxvk"
-            BOTTLES_DIR=\(bottleShellPath)
+        performBackgroundTask {
+            await self.log("Starting Bottle Utility patch on \(cxName).app...")
+            await self.terminateCrossOverProcesses(cxAppPath: cxPath)
 
-            CX_PROCESS_NAME=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$CX_APP/Contents/Info.plist" 2>/dev/null || echo "CrossOver")
-            if pgrep -x "$CX_PROCESS_NAME" >/dev/null 2>&1 || pgrep -x "wineloader" >/dev/null 2>&1 || pgrep -x "wineserver" >/dev/null 2>&1; then
-                echo "Closing the selected CrossOver app and running Wine processes..."
-                killall "$CX_PROCESS_NAME" wineloader wineserver 2>/dev/null || true
-                sleep 1
-            fi
+            let fm = FileManager.default
+            let sharedSupport = URL(fileURLWithPath: cxPath)
+                .appendingPathComponent("Contents/SharedSupport/CrossOver", isDirectory: true)
+            let tempRoot = fm.temporaryDirectory.appendingPathComponent("BottleUtility-\(UUID().uuidString)", isDirectory: true)
+            try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: tempRoot) }
 
-            if [ "\(doGst ? "1" : "0")" = "1" ]; then
-                echo "Resolving latest GStreamer build from Sikarugir-App/gstreamer..."
-                GST_TAG=$(curl -fsSL "https://api.github.com/repos/Sikarugir-App/gstreamer/releases/latest" 2>/dev/null | grep -m1 '"tag_name":' | sed -E 's/.*"([^"]+)".*/\\1/' || true)
-                if [ -z "$GST_TAG" ]; then
-                    GST_TAG="1.28.1"
-                fi
-                GST_URL="https://github.com/Sikarugir-App/gstreamer/releases/download/${GST_TAG}/gstreamer-1.0-${GST_TAG}-x86_64.tar.xz"
-                echo "Downloading & extracting GStreamer ${GST_TAG} (with FFmpeg/libav) into \(runtimeSubdir)..."
-                mkdir -p "$LIB_RUNTIME"
-                rm -rf "$LIB_RUNTIME/GStreamer.framework"
-                curl -fL "$GST_URL" | tar -xJ -C "$LIB_RUNTIME/"
+            if doGst {
+                await self.log("Resolving latest GStreamer build from Sikarugir-App/gstreamer...")
+                let release = try? await self.fetchLatestGitHubRelease(repo: "Sikarugir-App/gstreamer")
+                let tag = release?.tagName ?? "1.28.1"
+                let gstURL = release?.assets.first(where: { $0.name.hasSuffix("-x86_64.tar.xz") })?.browserDownloadURL
+                    ?? URL(string: "https://github.com/Sikarugir-App/gstreamer/releases/download/\(tag)/gstreamer-1.0-\(tag)-x86_64.tar.xz")!
 
-                echo "Cleaning conflicting stock GStreamer/GLib libraries & linking plugins..."
-                cd "$LIB_RUNTIME"
-                rm -f libgst*.dylib libglib-2.0*.dylib libgobject-2.0*.dylib libgio-2.0*.dylib libgmodule-2.0*.dylib libgthread-2.0*.dylib libpcre2*.dylib libintl*.dylib libffi*.dylib 2>/dev/null || true
-                rm -rf gstreamer-1.0
-                ln -s "GStreamer.framework/Versions/Current/lib/gstreamer-1.0" gstreamer-1.0
+                await self.log("Downloading & extracting GStreamer \(tag) (with FFmpeg/libav) into \(runtimeSubdir)...")
+                let archiveURL = tempRoot.appendingPathComponent("gstreamer.tar.xz")
+                try await self.downloadFile(from: gstURL, to: archiveURL)
 
-                echo "Linking winegstreamer.so to GStreamer.framework..."
-                if ! otool -l "$WINE_UNIX/winegstreamer.so" | grep -q "GStreamer.framework/Versions/Current/lib"; then
-                    install_name_tool -add_rpath "@loader_path/../../../\(runtimeSubdir)/GStreamer.framework/Versions/Current/lib" "$WINE_UNIX/winegstreamer.so"
-                else
-                    echo "winegstreamer.so rpath already configured."
-                fi
-            fi
+                let runtimeDir = sharedSupport.appendingPathComponent(runtimeSubdir, isDirectory: true)
+                try fm.createDirectory(at: runtimeDir, withIntermediateDirectories: true)
+                let frameworkURL = runtimeDir.appendingPathComponent("GStreamer.framework", isDirectory: true)
+                try? fm.removeItem(at: frameworkURL)
 
-            if [ "\(doDxmt ? "1" : "0")" = "1" ]; then
-                echo "Resolving latest DXMT release from 3Shain/dxmt..."
-                DXMT_URL=$(curl -fsSL "https://api.github.com/repos/3Shain/dxmt/releases/latest" 2>/dev/null | grep -oE 'https://github.com/3Shain/dxmt/releases/download/[^"]+builtin\\.tar\\.gz' | head -n1 || true)
-                if [ -z "$DXMT_URL" ]; then
-                    DXMT_URL="https://github.com/3Shain/dxmt/releases/download/v0.80/dxmt-v0.80-builtin.tar.gz"
-                fi
-                echo "Downloading & extracting DXMT ($DXMT_URL)..."
-                mkdir -p "$DXMT_DIR"
-                curl -fL "$DXMT_URL" | tar -xz -C "$DXMT_DIR/"
-            fi
+                try Self.runTool("/usr/bin/tar", arguments: ["-xJf", archiveURL.path, "-C", runtimeDir.path])
 
-            if [ "\(doDxvk ? "1" : "0")" = "1" ]; then
-                echo "Checking latest macOS DXVK release from Gcenx/DXVK-macOS..."
-                DXVK_URL=$(curl -fsSL "https://api.github.com/repos/Gcenx/DXVK-macOS/releases/latest" 2>/dev/null | grep -oE 'https://github.com/Gcenx/DXVK-macOS/releases/download/[^"]+\\.tar\\.gz' | head -n1 || true)
-                if [ -n "$DXVK_URL" ]; then
-                    echo "Downloading & updating DXVK ($DXVK_URL)..."
-                    TMP_DXVK=$(mktemp -d /tmp/bottleutility_dxvk.XXXXXX)
-                    if curl -fL "$DXVK_URL" | tar -xz -C "$TMP_DXVK" 2>/dev/null; then
-                        mkdir -p "$DXVK_DIR/x86_64-windows" "$DXVK_DIR/i386-windows"
-                        find "$TMP_DXVK" -path "*/x64/*.dll" -exec cp -f {} "$DXVK_DIR/x86_64-windows/" \\; 2>/dev/null || true
-                        find "$TMP_DXVK" -path "*/x32/*.dll" -exec cp -f {} "$DXVK_DIR/i386-windows/" \\; 2>/dev/null || true
-                        echo "DXVK updated."
-                    fi
-                    rm -rf "$TMP_DXVK"
-                fi
-            fi
+                await self.log("Cleaning conflicting stock GStreamer/GLib libraries & linking plugins...")
+                let conflictPrefixes = [
+                    "libgst", "libglib-2.0", "libgobject-2.0", "libgio-2.0",
+                    "libgmodule-2.0", "libgthread-2.0", "libpcre2", "libintl", "libffi"
+                ]
+                if let entries = try? fm.contentsOfDirectory(at: runtimeDir, includingPropertiesForKeys: nil) {
+                    for entry in entries where entry.pathExtension == "dylib" {
+                        let name = entry.lastPathComponent
+                        if conflictPrefixes.contains(where: { name.hasPrefix($0) }) {
+                            try? fm.removeItem(at: entry)
+                        }
+                    }
+                }
+                let pluginsLink = runtimeDir.appendingPathComponent("gstreamer-1.0")
+                try? fm.removeItem(at: pluginsLink)
+                try fm.createSymbolicLink(atPath: pluginsLink.path, withDestinationPath: "GStreamer.framework/Versions/Current/lib/gstreamer-1.0")
 
-            if [ "\(doPerf ? "1" : "0")" = "1" ] && [ -d "$BOTTLES_DIR" ]; then
-                echo "Ensuring WINEMSYNC=1 and ROSETTA_ADVERTISE_AVX=1 on existing bottles..."
-                for CONF in "$BOTTLES_DIR"/*/cxbottle.conf; do
-                    [ -f "$CONF" ] || continue
-                    if ! grep -q '"WINEMSYNC"' "$CONF"; then
-                        printf '\\n"WINEMSYNC" = "1"\\n' >> "$CONF"
-                    fi
-                    if ! grep -q '"ROSETTA_ADVERTISE_AVX"' "$CONF"; then
-                        printf '"ROSETTA_ADVERTISE_AVX" = "1"\\n' >> "$CONF"
-                    fi
-                done
-            fi
+                await self.log("Linking winegstreamer.so to GStreamer.framework...")
+                let wineGstPath = sharedSupport.appendingPathComponent("lib/wine/x86_64-unix/winegstreamer.so").path
+                let otoolRes = try Self.runTool("/usr/bin/otool", arguments: ["-l", wineGstPath])
+                if !otoolRes.output.contains("GStreamer.framework/Versions/Current/lib") {
+                    try Self.runTool(
+                        "/usr/bin/install_name_tool",
+                        arguments: ["-add_rpath", "@loader_path/../../../\(runtimeSubdir)/GStreamer.framework/Versions/Current/lib", wineGstPath]
+                    )
+                } else {
+                    await self.log("winegstreamer.so rpath already configured.")
+                }
+            }
 
-            echo "Clearing quarantine, re-signing \(cxName).app & resetting caches..."
-            xattr -cr "$CX_APP"
-            codesign --force --deep --sign - "$CX_APP"
-            rm -f "$HOME/Library/Application Support/CrossOver/gstreamer-1.0-registry.x86_64.bin"
+            if doDxmt {
+                await self.log("Resolving latest DXMT release from 3Shain/dxmt...")
+                let release = try? await self.fetchLatestGitHubRelease(repo: "3Shain/dxmt")
+                let dxmtURL = release?.assets.first(where: { $0.name.hasSuffix("builtin.tar.gz") })?.browserDownloadURL
+                    ?? URL(string: "https://github.com/3Shain/dxmt/releases/download/v0.80/dxmt-v0.80-builtin.tar.gz")!
+                await self.log("Downloading & extracting DXMT (\(dxmtURL.lastPathComponent))...")
+                let archiveURL = tempRoot.appendingPathComponent("dxmt.tar.gz")
+                try await self.downloadFile(from: dxmtURL, to: archiveURL)
 
-            echo "[OK] Bottle Utility patch complete. All components verified."
-            """
+                let dxmtDir = sharedSupport.appendingPathComponent("lib/dxmt", isDirectory: true)
+                try fm.createDirectory(at: dxmtDir, withIntermediateDirectories: true)
+                try Self.runTool("/usr/bin/tar", arguments: ["-xzf", archiveURL.path, "-C", dxmtDir.path])
+            }
 
-            await self.executeShellScript(script)
+            if doDxvk {
+                await self.log("Checking latest macOS DXVK release from Gcenx/DXVK-macOS...")
+                if let release = try? await self.fetchLatestGitHubRelease(repo: "Gcenx/DXVK-macOS"),
+                   let dxvkURL = release.assets.first(where: { $0.name.hasSuffix(".tar.gz") })?.browserDownloadURL {
+                    await self.log("Downloading & updating DXVK (\(dxvkURL.lastPathComponent))...")
+                    let archiveURL = tempRoot.appendingPathComponent("dxvk.tar.gz")
+                    let extractDir = tempRoot.appendingPathComponent("dxvk_extract", isDirectory: true)
+                    try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+                    try await self.downloadFile(from: dxvkURL, to: archiveURL)
+                    try Self.runTool("/usr/bin/tar", arguments: ["-xzf", archiveURL.path, "-C", extractDir.path])
+
+                    let dxvkDir = sharedSupport.appendingPathComponent("lib/dxvk", isDirectory: true)
+                    try Self.copyDXVKLibraries(from: extractDir, to: dxvkDir)
+                    await self.log("DXVK updated.")
+                }
+            }
+
+            if doPerf {
+                await self.log("Ensuring WINEMSYNC=1 and ROSETTA_ADVERTISE_AVX=1 on existing bottles...")
+                for confURL in Self.bottleConfURLs(in: btlPath) {
+                    try Self.updateBottleEnvVar(at: confURL, key: "WINEMSYNC", value: "1")
+                    try Self.updateBottleEnvVar(at: confURL, key: "ROSETTA_ADVERTISE_AVX", value: "1")
+                }
+            }
+
+            await self.log("Clearing quarantine, re-signing \(cxName).app & resetting caches...")
+            try Self.clearQuarantineAndSign(appPath: cxPath)
+            Self.purgeGStreamerRegistry()
+            await self.log("[OK] Bottle Utility patch complete. All components verified.")
         }
     }
 
     func applyOptimizations() {
-        guard !isBusy else { return }
-        isBusy = true
-        logs.removeAll()
-        appendLog("Applying bottle optimizations...")
-
         let enableHUD = toggleMetalHUD
         let enableNvidia = toggleNvidiaSpoof
         let enableGM = toggleGameMode
@@ -456,101 +505,62 @@ final class BottleUtilityViewModel: ObservableObject {
         let cxPath = cxAppPath
         let cxName = selectedCrossOverName
         let btlPath = bottlesPath
-        let cxShellPath = Self.shellQuoted(cxPath)
-        let bottleShellPath = Self.shellQuoted(btlPath)
 
-        Task.detached {
-            let script = """
-            set -e
-            CX_APP=\(cxShellPath)
-            BOTTLES_DIR=\(bottleShellPath)
+        performBackgroundTask {
+            await self.log("Applying bottle optimizations...")
+            await self.log("Updating CrossOver bottle configurations...")
 
-            echo "Updating CrossOver bottle configurations..."
-            for CONF in "$BOTTLES_DIR"/*/cxbottle.conf; do
-                [ -f "$CONF" ] || continue
-                BOTTLE_NAME=$(basename "$(dirname "$CONF")")
+            for confURL in Self.bottleConfURLs(in: btlPath) {
+                let bottleName = confURL.deletingLastPathComponent().lastPathComponent
+                let existing = (try? String(contentsOf: confURL, encoding: .utf8)) ?? ""
 
-                # Metal Performance HUD
-                if [ "\(enableHUD ? "1" : "0")" = "1" ]; then
-                    if ! grep -q '"MTL_HUD_ENABLED"' "$CONF"; then
-                        echo "[$BOTTLE_NAME] Enabling Metal Performance HUD..."
-                        printf '\\n"MTL_HUD_ENABLED" = "1"\\n' >> "$CONF"
-                    fi
-                else
-                    if grep -q '"MTL_HUD_ENABLED"' "$CONF"; then
-                        echo "[$BOTTLE_NAME] Disabling Metal Performance HUD..."
-                        sed -i '' '/"MTL_HUD_ENABLED"/d' "$CONF"
-                    fi
-                fi
+                if enableHUD {
+                    if !existing.contains("\"MTL_HUD_ENABLED\"") {
+                        await self.log("[\(bottleName)] Enabling Metal Performance HUD...")
+                    }
+                    try Self.updateBottleEnvVar(at: confURL, key: "MTL_HUD_ENABLED", value: "1")
+                } else {
+                    if existing.contains("\"MTL_HUD_ENABLED\"") {
+                        await self.log("[\(bottleName)] Disabling Metal Performance HUD...")
+                    }
+                    try Self.updateBottleEnvVar(at: confURL, key: "MTL_HUD_ENABLED", value: nil)
+                }
 
-                # NVIDIA GPU Spoofing for D3DMetal (Bypasses UE5 driver warnings)
-                if [ "\(enableNvidia ? "1" : "0")" = "1" ]; then
-                    if ! grep -q '"D3DM_VENDOR_ID"' "$CONF"; then
-                        echo "[$BOTTLE_NAME] Setting D3DMetal Vendor to NVIDIA (0x10DE / RTX 4090)..."
-                        printf '\\n"D3DM_VENDOR_ID" = "0x10DE"\\n"D3DM_DEVICE_ID" = "0x2684"\\n' >> "$CONF"
-                    fi
-                else
-                    if grep -q '"D3DM_VENDOR_ID"' "$CONF"; then
-                        echo "[$BOTTLE_NAME] Removing NVIDIA D3DMetal spoofing..."
-                        sed -i '' '/"D3DM_VENDOR_ID"/d' "$CONF"
-                        sed -i '' '/"D3DM_DEVICE_ID"/d' "$CONF"
-                    fi
-                fi
+                if enableNvidia {
+                    if !existing.contains("\"D3DM_VENDOR_ID\"") {
+                        await self.log("[\(bottleName)] Setting D3DMetal Vendor to NVIDIA (0x10DE / RTX 4090)...")
+                    }
+                    try Self.updateBottleEnvVar(at: confURL, key: "D3DM_VENDOR_ID", value: "0x10DE")
+                    try Self.updateBottleEnvVar(at: confURL, key: "D3DM_DEVICE_ID", value: "0x2684")
+                } else {
+                    if existing.contains("\"D3DM_VENDOR_ID\"") {
+                        await self.log("[\(bottleName)] Removing NVIDIA D3DMetal spoofing...")
+                    }
+                    try Self.updateBottleEnvVar(at: confURL, key: "D3DM_VENDOR_ID", value: nil)
+                    try Self.updateBottleEnvVar(at: confURL, key: "D3DM_DEVICE_ID", value: nil)
+                }
 
-                # MSync + Rosetta 2 AVX
-                if [ "\(enableAVX ? "1" : "0")" = "1" ]; then
-                    if ! grep -q '"WINEMSYNC"' "$CONF"; then
-                        printf '\\n"WINEMSYNC" = "1"\\n' >> "$CONF"
-                    fi
-                    if ! grep -q '"ROSETTA_ADVERTISE_AVX"' "$CONF"; then
-                        printf '"ROSETTA_ADVERTISE_AVX" = "1"\\n' >> "$CONF"
-                    fi
-                else
-                    sed -i '' '/"WINEMSYNC"/d' "$CONF"
-                    sed -i '' '/"ROSETTA_ADVERTISE_AVX"/d' "$CONF"
-                fi
-            done
+                try Self.updateBottleEnvVar(at: confURL, key: "WINEMSYNC", value: enableAVX ? "1" : nil)
+                try Self.updateBottleEnvVar(at: confURL, key: "ROSETTA_ADVERTISE_AVX", value: enableAVX ? "1" : nil)
+            }
 
-            if [ "\(enableGM ? "1" : "0")" = "1" ]; then
-                echo "Configuring macOS Game Mode for \(cxName) & game launchers..."
-                /usr/libexec/PlistBuddy -c "Add :LSApplicationCategoryType string public.app-category.games" "$CX_APP/Contents/Info.plist" 2>/dev/null || \\
-                /usr/libexec/PlistBuddy -c "Set :LSApplicationCategoryType public.app-category.games" "$CX_APP/Contents/Info.plist"
-                codesign --force --deep --sign - "$CX_APP"
-                /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$CX_APP"
+            if enableGM {
+                await self.log("Configuring macOS Game Mode for \(cxName) & game launchers...")
+                try Self.setGameCategory(onAppAt: URL(fileURLWithPath: cxPath))
+                Self.tagCrossOverGameLaunchers()
+                await self.log("macOS Game Mode successfully configured!")
+            }
 
-                # Tag any installed CrossOver game app launchers
-                if [ -d "$HOME/Applications/CrossOver" ]; then
-                    find "$HOME/Applications/CrossOver" -name "*.app" -maxdepth 3 | while read -r GAME_APP; do
-                        [ -f "$GAME_APP/Contents/Info.plist" ] || continue
-                        /usr/libexec/PlistBuddy -c "Add :LSApplicationCategoryType string public.app-category.games" "$GAME_APP/Contents/Info.plist" 2>/dev/null || \\
-                        /usr/libexec/PlistBuddy -c "Set :LSApplicationCategoryType public.app-category.games" "$GAME_APP/Contents/Info.plist"
-                        codesign --force --deep --sign - "$GAME_APP" 2>/dev/null || true
-                        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$GAME_APP" 2>/dev/null || true
-                    done
-                fi
-                echo "macOS Game Mode successfully configured!"
-            fi
-
-            echo "[OK] All optimizations applied successfully."
-            """
-
-            await self.executeShellScript(script)
+            await self.log("[OK] All optimizations applied successfully.")
         }
     }
 
     func clearShaderCaches() {
-        guard !isBusy else { return }
-        isBusy = true
-        logs.removeAll()
-        appendLog("Clearing D3DMetal, DXMT & GStreamer caches...")
-
-        Task.detached {
-            let script = """
-            rm -f "$HOME/Library/Application Support/CrossOver/gstreamer-1.0-registry.x86_64.bin"
-            find /var/folders -name "*d3dm*" -exec rm -rf {} + 2>/dev/null || true
-            echo "[OK] Successfully purged GStreamer registry & D3DMetal shader caches."
-            """
-            await self.executeShellScript(script)
+        performBackgroundTask {
+            await self.log("Clearing D3DMetal, DXMT & GStreamer caches...")
+            Self.purgeGStreamerRegistry()
+            Self.purgeD3DCaches()
+            await self.log("[OK] Successfully purged GStreamer registry & D3DMetal shader caches.")
         }
     }
 
@@ -572,200 +582,384 @@ final class BottleUtilityViewModel: ObservableObject {
     }
 
     func installGPTK(from dmgURL: URL) {
-        guard !isBusy else { return }
-        isBusy = true
-        activeTab = .maintenance
-        logs.removeAll()
-        appendLog("Installing D3DMetal from \(dmgURL.lastPathComponent) into \(selectedCrossOverName)...")
-
         let cxPath = cxAppPath
+        let cxName = selectedCrossOverName
         let backupDir = Self.gptkBackupDir(for: cxPath)
-        let dmgPath = dmgURL.path
         let gptkSubdir = Self.appleGptkSubdir(for: cxPath)
+        activeTab = .maintenance
 
-        Task.detached {
-            let quotedCX = Self.shellQuoted(cxPath)
-            let quotedDMG = Self.shellQuoted(dmgPath)
-            let quotedBackup = Self.shellQuoted(backupDir)
-            let script = """
-            set -e
-            setopt NULL_GLOB NO_NOMATCH
+        performBackgroundTask {
+            await self.log("Installing D3DMetal from \(dmgURL.lastPathComponent) into \(cxName)...")
+            let fm = FileManager.default
+            let targetGPTK = URL(fileURLWithPath: cxPath)
+                .appendingPathComponent("Contents/SharedSupport/CrossOver/\(gptkSubdir)", isDirectory: true)
 
-            CX_APP=\(quotedCX)
-            DMG_PATH=\(quotedDMG)
-            BACKUP_DIR=\(quotedBackup)
-            TARGET_GPTK="$CX_APP/Contents/SharedSupport/CrossOver/\(gptkSubdir)"
+            let outerMount = fm.temporaryDirectory.appendingPathComponent("bottleutility_gptk_outer_\(UUID().uuidString)", isDirectory: true)
+            var innerMount: URL?
+            try fm.createDirectory(at: outerMount, withIntermediateDirectories: true)
 
-            OUTER_MOUNT=$(mktemp -d /tmp/bottleutility_gptk_outer.XXXXXX)
-            INNER_MOUNT=""
-
-            cleanup() {
-                if [ -n "$INNER_MOUNT" ] && [ -d "$INNER_MOUNT" ]; then
-                    hdiutil detach "$INNER_MOUNT" -force >/dev/null 2>&1 || true
-                    rmdir "$INNER_MOUNT" >/dev/null 2>&1 || true
-                fi
-                if [ -n "$OUTER_MOUNT" ] && [ -d "$OUTER_MOUNT" ]; then
-                    hdiutil detach "$OUTER_MOUNT" -force >/dev/null 2>&1 || true
-                    rmdir "$OUTER_MOUNT" >/dev/null 2>&1 || true
-                fi
+            defer {
+                if let inner = innerMount {
+                    _ = try? Self.runTool("/usr/bin/hdiutil", arguments: ["detach", inner.path, "-force"])
+                    try? fm.removeItem(at: inner)
+                }
+                _ = try? Self.runTool("/usr/bin/hdiutil", arguments: ["detach", outerMount.path, "-force"])
+                try? fm.removeItem(at: outerMount)
             }
-            trap cleanup EXIT
 
-            echo "Mounting $(basename "$DMG_PATH")..."
-            yes | hdiutil attach "$DMG_PATH" -nobrowse -readonly -noverify -mountpoint "$OUTER_MOUNT" >/dev/null
+            await self.log("Mounting \(dmgURL.lastPathComponent)...")
+            let yesInput = Data("Y\n".utf8)
+            try Self.runTool(
+                "/usr/bin/hdiutil",
+                arguments: ["attach", dmgURL.path, "-nobrowse", "-readonly", "-noverify", "-mountpoint", outerMount.path],
+                input: yesInput
+            )
 
-            FOUND_FW=$(find "$OUTER_MOUNT" -maxdepth 5 -type d -name "D3DMetal.framework" 2>/dev/null | head -n 1 || true)
+            var foundFramework = Self.findDirectory(named: "D3DMetal.framework", in: outerMount, maxDepth: 5)
+            if foundFramework == nil, let nestedDMG = Self.findFirstFile(withExtension: "dmg", in: outerMount, maxDepth: 3) {
+                await self.log("Found nested disk image: \(nestedDMG.lastPathComponent). Mounting...")
+                let mount = fm.temporaryDirectory.appendingPathComponent("bottleutility_gptk_inner_\(UUID().uuidString)", isDirectory: true)
+                try fm.createDirectory(at: mount, withIntermediateDirectories: true)
+                innerMount = mount
+                try Self.runTool(
+                    "/usr/bin/hdiutil",
+                    arguments: ["attach", nestedDMG.path, "-nobrowse", "-readonly", "-noverify", "-mountpoint", mount.path],
+                    input: yesInput
+                )
+                foundFramework = Self.findDirectory(named: "D3DMetal.framework", in: mount, maxDepth: 5)
+            }
 
-            if [ -z "$FOUND_FW" ]; then
-                INNER_DMG=$(find "$OUTER_MOUNT" -maxdepth 3 -type f -iname "*.dmg" 2>/dev/null | head -n 1 || true)
-                if [ -n "$INNER_DMG" ]; then
-                    echo "Found nested disk image: $(basename "$INNER_DMG"). Mounting..."
-                    INNER_MOUNT=$(mktemp -d /tmp/bottleutility_gptk_inner.XXXXXX)
-                    yes | hdiutil attach "$INNER_DMG" -nobrowse -readonly -noverify -mountpoint "$INNER_MOUNT" >/dev/null
-                    FOUND_FW=$(find "$INNER_MOUNT" -maxdepth 5 -type d -name "D3DMetal.framework" 2>/dev/null | head -n 1 || true)
-                fi
-            fi
+            guard let frameworkURL = foundFramework else {
+                throw BottleUtilityError.message("Could not locate D3DMetal.framework inside the selected .dmg.")
+            }
 
-            if [ -z "$FOUND_FW" ]; then
-                echo "[Error] Could not locate D3DMetal.framework inside the selected .dmg."
-                exit 1
-            fi
+            let srcExternal = frameworkURL.deletingLastPathComponent()
+            let srcWine = srcExternal.deletingLastPathComponent().appendingPathComponent("wine", isDirectory: true)
+            let d3dShared = srcExternal.appendingPathComponent("libd3dshared.dylib")
 
-            SRC_EXTERNAL=$(dirname "$FOUND_FW")
-            SRC_ROOT=$(dirname "$SRC_EXTERNAL")
-            SRC_WINE="$SRC_ROOT/wine"
+            guard fm.fileExists(atPath: d3dShared.path), fm.fileExists(atPath: srcWine.path) else {
+                throw BottleUtilityError.message("Incomplete GPTK package: expected external/libd3dshared.dylib alongside wine/ shims.")
+            }
 
-            if [ ! -f "$SRC_EXTERNAL/libd3dshared.dylib" ] || [ ! -d "$SRC_WINE" ]; then
-                echo "[Error] Incomplete GPTK package: expected external/libd3dshared.dylib alongside wine/ shims."
-                exit 1
-            fi
+            let infoPlist = frameworkURL.appendingPathComponent("Resources/Info.plist")
+            let plistDict = NSDictionary(contentsOf: infoPlist)
+            let newVersion = plistDict?["CFBundleShortVersionString"] as? String ?? "Unknown"
+            let minOS = plistDict?["MinimumOSVersion"] as? String
+            let currentOS = ProcessInfo.processInfo.operatingSystemVersionString
 
-            NEW_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$FOUND_FW/Resources/Info.plist" 2>/dev/null || echo "Unknown")
-            MIN_OS=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$FOUND_FW/Resources/Info.plist" 2>/dev/null || true)
-            CUR_OS=$(sw_vers -productVersion)
+            await self.log("Detected Apple D3DMetal v\(newVersion) (Minimum macOS: \(minOS ?? "any"), Current macOS: \(currentOS))")
 
-            echo "Detected Apple D3DMetal v$NEW_VER (Minimum macOS: ${MIN_OS:-any}, Current macOS: $CUR_OS)"
+            if let minOS, !Self.isMacOSAtLeast(minOS) {
+                throw BottleUtilityError.message("D3DMetal v\(newVersion) requires macOS \(minOS) or newer. Aborting safely.")
+            }
 
-            if [ -n "$MIN_OS" ]; then
-                autoload -Uz is-at-least
-                if ! is-at-least "$MIN_OS" "$CUR_OS"; then
-                    echo "[Error] D3DMetal v$NEW_VER requires macOS $MIN_OS or newer (you are on $CUR_OS). Aborting safely."
-                    exit 1
-                fi
-            fi
+            let backupURL = URL(fileURLWithPath: backupDir, isDirectory: true)
+            let backupBin = backupURL.appendingPathComponent("external/D3DMetal.framework/D3DMetal")
+            if !fm.fileExists(atPath: backupBin.path) && fm.fileExists(atPath: targetGPTK.path) {
+                await self.log("Backing up stock CrossOver D3DMetal to \(backupDir)...")
+                try fm.createDirectory(at: backupURL, withIntermediateDirectories: true)
+                try Self.runTool("/usr/bin/ditto", arguments: [targetGPTK.path, backupURL.path])
+            } else {
+                await self.log("Preserving existing stock D3DMetal backup.")
+            }
 
-            if [ ! -f "$BACKUP_DIR/external/D3DMetal.framework/D3DMetal" ] && [ -d "$TARGET_GPTK" ]; then
-                echo "Backing up stock CrossOver D3DMetal to $BACKUP_DIR..."
-                mkdir -p "$BACKUP_DIR"
-                ditto "$TARGET_GPTK" "$BACKUP_DIR"
-            else
-                echo "Preserving existing stock D3DMetal backup."
-            fi
+            await self.log("Installing matched external/ and wine/ GPTK runtime into \(cxPath)...")
+            try fm.createDirectory(at: targetGPTK, withIntermediateDirectories: true)
+            let destExternal = targetGPTK.appendingPathComponent("external", isDirectory: true)
+            let destWine = targetGPTK.appendingPathComponent("wine", isDirectory: true)
+            try? fm.removeItem(at: destExternal)
+            try? fm.removeItem(at: destWine)
+            try Self.runTool("/usr/bin/ditto", arguments: [srcExternal.path, destExternal.path])
+            try Self.runTool("/usr/bin/ditto", arguments: [srcWine.path, destWine.path])
 
-            echo "Installing matched external/ and wine/ GPTK runtime into $CX_APP..."
-            mkdir -p "$TARGET_GPTK"
-            rm -rf "$TARGET_GPTK/external" "$TARGET_GPTK/wine"
-            ditto "$SRC_EXTERNAL" "$TARGET_GPTK/external"
-            ditto "$SRC_WINE" "$TARGET_GPTK/wine"
+            await self.log("Clearing quarantine, re-signing \(cxName), and purging D3DMetal shader caches...")
+            try Self.clearQuarantineAndSign(appPath: cxPath, quarantineTarget: targetGPTK.path)
+            Self.purgeD3DCaches()
 
-            echo "Clearing quarantine, re-signing CrossOver, and purging D3DMetal shader caches..."
-            xattr -cr "$TARGET_GPTK"
-            codesign --force --deep --sign - "$CX_APP"
-            find /var/folders -name "*d3dm*" -exec rm -rf {} + 2>/dev/null || true
-
-            echo "[OK] Installed Apple D3DMetal v$NEW_VER cleanly! Use 'Restore Original' anytime to revert."
-            """
-            await self.executeShellScript(script)
+            await self.log("[OK] Installed Apple D3DMetal v\(newVersion) cleanly! Use 'Restore Original' anytime to revert.")
         }
     }
 
     func restoreD3DMetal() {
-        guard !isBusy else { return }
-        isBusy = true
-        activeTab = .maintenance
-        logs.removeAll()
-        appendLog("Restoring original stock D3DMetal for \(selectedCrossOverName)...")
-
         let cxPath = cxAppPath
+        let cxName = selectedCrossOverName
         let backupDir = Self.gptkBackupDir(for: cxPath)
         let gptkSubdir = Self.appleGptkSubdir(for: cxPath)
+        activeTab = .maintenance
 
-        Task.detached {
-            let quotedCX = Self.shellQuoted(cxPath)
-            let quotedBackup = Self.shellQuoted(backupDir)
-            let script = """
-            set -e
-            CX_APP=\(quotedCX)
-            BACKUP_DIR=\(quotedBackup)
-            TARGET_GPTK="$CX_APP/Contents/SharedSupport/CrossOver/\(gptkSubdir)"
+        performBackgroundTask {
+            await self.log("Restoring original stock D3DMetal for \(cxName)...")
+            let fm = FileManager.default
+            let backupURL = URL(fileURLWithPath: backupDir, isDirectory: true)
+            let backupExternal = backupURL.appendingPathComponent("external", isDirectory: true)
+            let backupWine = backupURL.appendingPathComponent("wine", isDirectory: true)
+            guard fm.fileExists(atPath: backupExternal.path), fm.fileExists(atPath: backupWine.path) else {
+                throw BottleUtilityError.message("No stock D3DMetal backup found at \(backupDir).")
+            }
 
-            if [ ! -d "$BACKUP_DIR/external" ] || [ ! -d "$BACKUP_DIR/wine" ]; then
-                echo "[Error] No stock D3DMetal backup found at $BACKUP_DIR."
-                exit 1
-            fi
+            let targetGPTK = URL(fileURLWithPath: cxPath)
+                .appendingPathComponent("Contents/SharedSupport/CrossOver/\(gptkSubdir)", isDirectory: true)
+            let destExternal = targetGPTK.appendingPathComponent("external", isDirectory: true)
+            let destWine = targetGPTK.appendingPathComponent("wine", isDirectory: true)
 
-            echo "Restoring backed-up apple_gptk into $CX_APP..."
-            rm -rf "$TARGET_GPTK/external" "$TARGET_GPTK/wine"
-            ditto "$BACKUP_DIR/external" "$TARGET_GPTK/external"
-            ditto "$BACKUP_DIR/wine" "$TARGET_GPTK/wine"
+            await self.log("Restoring backed-up apple_gptk into \(cxPath)...")
+            try? fm.removeItem(at: destExternal)
+            try? fm.removeItem(at: destWine)
+            try Self.runTool("/usr/bin/ditto", arguments: [backupExternal.path, destExternal.path])
+            try Self.runTool("/usr/bin/ditto", arguments: [backupWine.path, destWine.path])
 
-            echo "Clearing quarantine, re-signing CrossOver, and purging D3DMetal shader caches..."
-            xattr -cr "$TARGET_GPTK"
-            codesign --force --deep --sign - "$CX_APP"
-            find /var/folders -name "*d3dm*" -exec rm -rf {} + 2>/dev/null || true
+            await self.log("Clearing quarantine, re-signing \(cxName), and purging D3DMetal shader caches...")
+            try Self.clearQuarantineAndSign(appPath: cxPath, quarantineTarget: targetGPTK.path)
+            Self.purgeD3DCaches()
 
-            echo "[OK] Original stock D3DMetal restored."
-            """
-            await self.executeShellScript(script)
+            await self.log("[OK] Original stock D3DMetal restored.")
         }
     }
 
-    nonisolated func executeShellScript(_ script: String) async {
+    // MARK: - Swift Native Helpers
+
+    nonisolated private func fetchLatestGitHubRelease(repo: String) async throws -> GitHubRelease {
+        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else {
+            throw BottleUtilityError.message("Invalid GitHub repository: \(repo)")
+        }
+        var request = URLRequest(url: url)
+        request.setValue("BottleUtility", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw BottleUtilityError.message("GitHub API returned HTTP \(http.statusCode) for \(repo)")
+        }
+        return try JSONDecoder().decode(GitHubRelease.self, from: data)
+    }
+
+    nonisolated private func downloadFile(from url: URL, to destination: URL) async throws {
+        var request = URLRequest(url: url)
+        request.setValue("BottleUtility", forHTTPHeaderField: "User-Agent")
+        let (tempURL, response) = try await URLSession.shared.download(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw BottleUtilityError.message("Download failed with HTTP \(http.statusCode) for \(url.lastPathComponent)")
+        }
+        let fm = FileManager.default
+        try? fm.removeItem(at: destination)
+        try fm.moveItem(at: tempURL, to: destination)
+    }
+
+    nonisolated private func terminateCrossOverProcesses(cxAppPath: String) async {
+        let cxURL = URL(fileURLWithPath: cxAppPath)
+        if let bundle = Bundle(url: cxURL), let bundleID = bundle.bundleIdentifier {
+            let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            if !apps.isEmpty {
+                await log("Closing \(cxURL.deletingPathExtension().lastPathComponent) and running Wine processes...")
+                for app in apps {
+                    app.forceTerminate()
+                }
+            }
+        }
+        _ = try? Self.runTool("/usr/bin/killall", arguments: ["wineloader", "wineserver"])
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+    }
+
+    @discardableResult
+    nonisolated static func runTool(
+        _ executablePath: String,
+        arguments: [String],
+        input: Data? = nil
+    ) throws -> (status: Int32, output: String) {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        process.arguments = ["-c", script]
+        process.executableURL = URL(fileURLWithPath: executablePath)
+        process.arguments = arguments
 
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
+        let outPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = outPipe
 
-        let handle = pipe.fileHandleForReading
-        handle.readabilityHandler = { [weak self] fileHandle in
-            let data = fileHandle.availableData
-            if data.isEmpty {
-                fileHandle.readabilityHandler = nil
-                return
-            }
-            guard let text = String(data: data, encoding: .utf8) else { return }
-            let lines = text.split(whereSeparator: \.isNewline).map(String.init)
-            Task { @MainActor [weak self] in
-                for line in lines {
-                    self?.appendLog(line)
-                }
-            }
-        }
-
-        do {
+        if let input {
+            let inPipe = Pipe()
+            process.standardInput = inPipe
             try process.run()
-            process.waitUntilExit()
-            handle.readabilityHandler = nil
-            try? handle.close()
-            let code = process.terminationStatus
-            await MainActor.run {
-                self.isBusy = false
-                self.refreshStatus()
-                if code != 0 {
-                    self.appendLog("[Error] Process exited with code \(code)")
-                }
-            }
-        } catch {
-            handle.readabilityHandler = nil
-            try? handle.close()
-            await MainActor.run {
-                self.isBusy = false
-                self.appendLog("[Error] \(error.localizedDescription)")
+            inPipe.fileHandleForWriting.write(input)
+            try? inPipe.fileHandleForWriting.close()
+        } else {
+            try process.run()
+        }
+
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let output = String(data: data, encoding: .utf8) ?? ""
+        if process.terminationStatus != 0 {
+            let toolName = URL(fileURLWithPath: executablePath).lastPathComponent
+            let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw BottleUtilityError.message(detail.isEmpty ? "\(toolName) exited with code \(process.terminationStatus)" : "\(toolName): \(detail)")
+        }
+        return (process.terminationStatus, output)
+    }
+
+    nonisolated static func bottleConfURLs(in bottlesPath: String) -> [URL] {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: bottlesPath, isDirectory: true)
+        guard let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        return items.compactMap { dir in
+            let conf = dir.appendingPathComponent("cxbottle.conf")
+            return fm.fileExists(atPath: conf.path) ? conf : nil
+        }
+    }
+
+    nonisolated static func updateBottleEnvVar(at confURL: URL, key: String, value: String?) throws {
+        let content = try String(contentsOf: confURL, encoding: .utf8)
+        var lines = content.components(separatedBy: .newlines)
+        let prefix = "\"\(key)\""
+
+        lines.removeAll { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            return trimmed.hasPrefix(prefix) && trimmed.contains("=")
+        }
+
+        if let value {
+            let newLine = "\"\(key)\" = \"\(value)\""
+            if let envIdx = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "[EnvironmentVariables]" }) {
+                lines.insert(newLine, at: envIdx + 1)
+            } else {
+                lines.append("")
+                lines.append("[EnvironmentVariables]")
+                lines.append(newLine)
             }
         }
+
+        let updated = lines.joined(separator: "\n")
+        if updated != content {
+            try updated.write(to: confURL, atomically: true, encoding: .utf8)
+        }
+    }
+
+    nonisolated static func copyDXVKLibraries(from extractDir: URL, to dxvkDir: URL) throws {
+        let fm = FileManager.default
+        let x64Dest = dxvkDir.appendingPathComponent("x86_64-windows", isDirectory: true)
+        let x32Dest = dxvkDir.appendingPathComponent("i386-windows", isDirectory: true)
+        try fm.createDirectory(at: x64Dest, withIntermediateDirectories: true)
+        try fm.createDirectory(at: x32Dest, withIntermediateDirectories: true)
+
+        if let enumerator = fm.enumerator(at: extractDir, includingPropertiesForKeys: nil) {
+            for case let fileURL as URL in enumerator where fileURL.pathExtension.lowercased() == "dll" {
+                let parent = fileURL.deletingLastPathComponent().lastPathComponent.lowercased()
+                if parent == "x64" {
+                    let dest = x64Dest.appendingPathComponent(fileURL.lastPathComponent)
+                    try? fm.removeItem(at: dest)
+                    try fm.copyItem(at: fileURL, to: dest)
+                } else if parent == "x32" {
+                    let dest = x32Dest.appendingPathComponent(fileURL.lastPathComponent)
+                    try? fm.removeItem(at: dest)
+                    try fm.copyItem(at: fileURL, to: dest)
+                }
+            }
+        }
+    }
+
+    nonisolated static func tagCrossOverGameLaunchers() {
+        let fm = FileManager.default
+        let crossOverAppsDir = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications/CrossOver", isDirectory: true)
+        if let enumerator = fm.enumerator(at: crossOverAppsDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for case let url as URL in enumerator where url.pathExtension == "app" {
+                enumerator.skipDescendants()
+                try? setGameCategory(onAppAt: url)
+            }
+        }
+    }
+
+    nonisolated static func setGameCategory(onAppAt appURL: URL) throws {
+        let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
+        guard FileManager.default.fileExists(atPath: plistURL.path) else { return }
+        let data = try Data(contentsOf: plistURL)
+        var format: PropertyListSerialization.PropertyListFormat = .xml
+        guard var plist = try PropertyListSerialization.propertyList(from: data, options: [.mutableContainersAndLeaves], format: &format) as? [String: Any] else {
+            return
+        }
+        if (plist["LSApplicationCategoryType"] as? String) != "public.app-category.games" {
+            plist["LSApplicationCategoryType"] = "public.app-category.games"
+            let outData = try PropertyListSerialization.data(fromPropertyList: plist, format: format, options: 0)
+            try outData.write(to: plistURL, options: .atomic)
+        }
+        try runTool("/usr/bin/codesign", arguments: ["--force", "--deep", "--sign", "-", appURL.path])
+        _ = try? runTool(
+            "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
+            arguments: ["-f", appURL.path]
+        )
+    }
+
+    nonisolated static func clearQuarantineAndSign(appPath: String, quarantineTarget: String? = nil) throws {
+        try runTool("/usr/bin/xattr", arguments: ["-cr", quarantineTarget ?? appPath])
+        try runTool("/usr/bin/codesign", arguments: ["--force", "--deep", "--sign", "-", appPath])
+    }
+
+    nonisolated static func purgeGStreamerRegistry() {
+        let gstRegistry = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/CrossOver/gstreamer-1.0-registry.x86_64.bin")
+        try? FileManager.default.removeItem(at: gstRegistry)
+    }
+
+    nonisolated static func purgeD3DCaches() {
+        let fm = FileManager.default
+        let varFolders = URL(fileURLWithPath: "/var/folders", isDirectory: true)
+        if let enumerator = fm.enumerator(at: varFolders, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for case let url as URL in enumerator {
+                if url.lastPathComponent.lowercased().contains("d3dm") {
+                    try? fm.removeItem(at: url)
+                    enumerator.skipDescendants()
+                }
+            }
+        }
+    }
+
+    nonisolated static func findDirectory(named name: String, in root: URL, maxDepth: Int) -> URL? {
+        let fm = FileManager.default
+        let baseDepth = root.pathComponents.count
+        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else {
+            return nil
+        }
+        for case let url as URL in enumerator {
+            let depth = url.pathComponents.count - baseDepth
+            if depth > maxDepth {
+                enumerator.skipDescendants()
+                continue
+            }
+            if url.lastPathComponent == name, (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                return url
+            }
+        }
+        return nil
+    }
+
+    nonisolated static func findFirstFile(withExtension ext: String, in root: URL, maxDepth: Int) -> URL? {
+        let fm = FileManager.default
+        let baseDepth = root.pathComponents.count
+        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else {
+            return nil
+        }
+        for case let url as URL in enumerator {
+            let depth = url.pathComponents.count - baseDepth
+            if depth > maxDepth {
+                enumerator.skipDescendants()
+                continue
+            }
+            if url.pathExtension.lowercased() == ext.lowercased(),
+               (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                return url
+            }
+        }
+        return nil
+    }
+
+    nonisolated static func isMacOSAtLeast(_ versionString: String) -> Bool {
+        let parts = versionString.split(separator: ".").compactMap { Int($0) }
+        guard !parts.isEmpty else { return true }
+        let version = OperatingSystemVersion(
+            majorVersion: parts[0],
+            minorVersion: parts.count > 1 ? parts[1] : 0,
+            patchVersion: parts.count > 2 ? parts[2] : 0
+        )
+        return ProcessInfo.processInfo.isOperatingSystemAtLeast(version)
     }
 }
 
