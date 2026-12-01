@@ -982,7 +982,7 @@ struct ContentView: View {
                 .navigationTitle(vm.activeTab.rawValue)
                 .navigationSubtitle("\(vm.selectedCrossOverName) • v\(vm.status.versionString) • \(vm.status.bottleCount) Bottle\(vm.status.bottleCount == 1 ? "" : "s")")
         }
-        .frame(minWidth: 740, idealWidth: 800, minHeight: 560, idealHeight: 650)
+        .frame(minWidth: 740, idealWidth: 800, minHeight: 640, idealHeight: 660)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if vm.installedCrossOvers.count > 1 {
@@ -1237,7 +1237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupMainMenu()
         let contentView = ContentView()
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 800, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 660),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -1247,10 +1247,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.toolbarStyle = .unified
         window.titlebarSeparatorStyle = .automatic
         window.isMovableByWindowBackground = true
-        window.minSize = NSSize(width: 740, height: 520)
+        window.minSize = NSSize(width: 740, height: 640)
 
         window.contentViewController = NSHostingController(rootView: contentView)
-        window.setContentSize(NSSize(width: 800, height: 560))
+        window.setContentSize(NSSize(width: 800, height: 660))
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
