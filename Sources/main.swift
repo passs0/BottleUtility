@@ -1266,6 +1266,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About Bottle Utility", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let updateItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        updateItem.target = self
+        appMenu.addItem(updateItem)
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide Bottle Utility", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = NSMenuItem(title: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
@@ -1303,6 +1306,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = windowMenu
+    }
+
+    @objc private func checkForUpdates() {
+        let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
+        guard let apiURL = URL(string: "https://api.github.com/repos/passs0/BottleUtility/releases/latest") else { return }
+        Task { @MainActor in
+            var req = URLRequest(url: apiURL, timeoutInterval: 10)
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            req.setValue("Bottle Utility", forHTTPHeaderField: "User-Agent")
+            do {
+                let (data, _) = try await URLSession.shared.data(for: req)
+                struct Rel: Decodable {
+                    struct Asset: Decodable { let name: String; let browser_download_url: String }
+                    let tag_name: String; let html_url: String; let assets: [Asset]
+                }
+                let rel = try JSONDecoder().decode(Rel.self, from: data)
+                let latest = rel.tag_name.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+                let a = latest.split(separator: ".").map { Int($0) ?? 0 }
+                let b = current.split(separator: ".").map { Int($0) ?? 0 }
+                var newer = false
+                for i in 0..<max(a.count, b.count) {
+                    let av = i < a.count ? a[i] : 0
+                    let bv = i < b.count ? b[i] : 0
+                    if av != bv { newer = av > bv; break }
+                }
+                let alert = NSAlert()
+                if newer, let url = rel.assets.first(where: { $0.name.hasSuffix(".dmg") }).flatMap({ URL(string: $0.browser_download_url) }) ?? URL(string: rel.html_url) {
+                    alert.messageText = "A new version of Bottle Utility is available."
+                    alert.informativeText = "Bottle Utility \(latest) is available — you have \(current)."
+                    alert.addButton(withTitle: "Download")
+                    alert.addButton(withTitle: "Later")
+                    if alert.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(url) }
+                } else {
+                    alert.messageText = "You’re up to date."
+                    alert.informativeText = "Bottle Utility \(current) is currently the newest version available."
+                    alert.addButton(withTitle: "OK")
+                    alert.runModal()
+                }
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "Unable to Check for Updates"
+                alert.informativeText = error.localizedDescription
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "OK")
+                alert.runModal()
+            }
+        }
     }
 }
 
