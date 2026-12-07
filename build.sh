@@ -46,11 +46,11 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << 'EOF'
 </plist>
 EOF
 
-if [ -d "assets/BottleUtility.icon.xcassets" ]; then
+if [ -d "assets/BottleUtility.icon" ]; then
     if xcrun --find actool >/dev/null 2>&1; then
         echo "🎨 Compiling the Light, Dark, Clear, and Tinted app icon variants..."
         PARTIAL_PLIST="$(mktemp "${BUILD_DIR}/icon-partial.XXXXXX")"
-        xcrun actool "assets/BottleUtility.icon.xcassets" \
+        xcrun actool "assets/BottleUtility.icon" \
             --compile "${APP_BUNDLE}/Contents/Resources" \
             --platform macosx \
             --minimum-deployment-target 13.0 \
