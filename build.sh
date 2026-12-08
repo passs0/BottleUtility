@@ -29,9 +29,9 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << 'EOF'
     <key>CFBundleDisplayName</key>
     <string>Bottle Utility</string>
     <key>CFBundleVersion</key>
-    <string>2.5.7</string>
+    <string>2.5.8</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.5.7</string>
+    <string>2.5.8</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleIconFile</key>
@@ -55,6 +55,10 @@ if [ -d "assets/BottleUtility.icon" ]; then
             --platform macosx \
             --minimum-deployment-target 13.0 \
             --app-icon BottleUtility \
+            --compress-pngs \
+            --enable-on-demand-resources NO \
+            --development-region en \
+            --target-device mac \
             --output-partial-info-plist "$PARTIAL_PLIST" \
             --output-format human-readable-text
         /usr/libexec/PlistBuddy -c "Merge \"${PARTIAL_PLIST}\"" "${APP_BUNDLE}/Contents/Info.plist"
@@ -77,6 +81,7 @@ fi
 
 echo "3. Compiling ${APP_NAME} (targeting arm64-apple-macos13.0)..."
 swiftc -Osize \
+    -wmo \
     -Xlinker -dead_strip \
     -target arm64-apple-macos13.0 \
     -module-cache-path /tmp/clang-module-cache \

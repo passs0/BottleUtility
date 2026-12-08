@@ -1007,14 +1007,16 @@ struct ContentView: View {
 
                 if vm.activeTab == .optimizations {
                     Button(action: { vm.applyOptimizations() }) {
-                        if vm.isBusy {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("Apply Tweaks")
-                                .padding(.horizontal, 6)
+                        HStack(spacing: 6) {
+                            if vm.isBusy {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(vm.isBusy ? "Applying…" : "Apply Tweaks")
                         }
+                        .padding(.horizontal, 6)
                     }
                     .buttonStyle(.borderedProminent)
+                    .help("Apply selected bottle and runtime tweaks")
                     .disabled(vm.isBusy || !vm.status.crossoverExists)
                 }
             }
@@ -1107,12 +1109,13 @@ struct ContentView: View {
                 HStack {
                     Spacer()
                     Button(action: { vm.runPatch() }) {
-                        if vm.isBusy {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text(vm.status.isReady ? "Re-Apply Patches" : "Patch \(vm.selectedCrossOverName)")
-                                .padding(.horizontal, 8)
+                        HStack(spacing: 6) {
+                            if vm.isBusy {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(vm.isBusy ? "Patching…" : (vm.status.isReady ? "Re-Apply Patches" : "Patch \(vm.selectedCrossOverName)"))
                         }
+                        .padding(.horizontal, 8)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.regular)
@@ -1190,12 +1193,12 @@ struct ContentView: View {
                         LazyVStack(alignment: .leading, spacing: 3) {
                             if vm.logs.isEmpty {
                                 Text("No recent activity.")
-                                    .font(.system(size: 11, design: .monospaced))
+                                    .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
                             } else {
                                 ForEach(Array(vm.logs.enumerated()), id: \.offset) { idx, line in
                                     Text(line)
-                                        .font(.system(size: 11, design: .monospaced))
+                                        .font(.caption.monospaced())
                                         .foregroundColor(line.contains("[Error]") ? .red : (line.contains("[OK]") ? .green : .primary))
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .id(idx)
