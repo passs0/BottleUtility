@@ -25,7 +25,7 @@
 - **In-place patching:** Detects CrossOver and CrossOver Preview and patches the selected bundle directly so existing bottles pick up the updates.
 - **GStreamer + FFmpeg:** Installs [`Sikarugir-App/gstreamer`](https://github.com/Sikarugir-App/gstreamer) and links `winegstreamer.so` to fix broken or frozen UE4/UE5 cutscenes.
 - **DXMT, DXVK & D3DMetal:** Pulls the latest [`3Shain/dxmt`](https://github.com/3Shain/dxmt) and optional [`Gcenx/DXVK-macOS`](https://github.com/Gcenx/DXVK-macOS) releases, and lets you upgrade or restore CrossOver's `D3DMetal.framework` from an Apple Game Porting Toolkit `.dmg`.
-- **Optimizations:** Toggles NVIDIA RTX (`0x10DE`) D3DMetal spoofing, Metal Performance HUD (`MTL_HUD_ENABLED=1`), macOS Game Mode, `WINEMSYNC=1`, and `ROSETTA_ADVERTISE_AVX=1`.
+- **Optimizations:** Toggles NVIDIA RTX (`0x10DE`) D3DMetal spoofing, Metal Performance HUD (`MTL_HUD_ENABLED=1`), macOS Game Mode, `WINEMSYNC=1`, `ROSETTA_ADVERTISE_AVX=1`, and Fullscreen Cursor Lock (`CaptureDisplaysForFullscreen=Y`) for existing and new bottles.
 - **Cache cleanup:** Inspects and clears D3DMetal shader caches and GStreamer registries.
 
 ## Standalone Game Fixes
@@ -43,7 +43,7 @@ Game-specific fix scripts live separately in [`Addons/`](Addons/) rather than in
 
 ## Install
 
-Download **`BottleUtility-v2.5.8.dmg`** from [Releases](https://github.com/passs0/BottleUtility/releases/latest) and drag `Bottle Utility.app` to `/Applications`.
+Download **`BottleUtility-v2.6.0.dmg`** from [Releases](https://github.com/passs0/BottleUtility/releases/latest) and drag `Bottle Utility.app` to `/Applications`.
 
 If Gatekeeper blocks the first launch:
 ```zsh

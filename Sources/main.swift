@@ -8,6 +8,8 @@ struct ComponentStatus {
     var crossoverExists: Bool = false
     var versionString: String = "Not found"
     var hasGStreamer: Bool = false
+    var gstreamerInstalledTag: String = ""
+    var latestGStreamerTag: String? = nil
     var gstreamerVersion: String = "Stock (Limited)"
     var hasRpath: Bool = false
     var hasD3DMetal: Bool = false
@@ -15,22 +17,91 @@ struct ComponentStatus {
     var hasD3DMetalBackup: Bool = false
     var d3dMetalBackupVersion: String = ""
     var hasDXMT: Bool = false
+    var dxmtInstalledTag: String = ""
+    var latestDXMTTag: String? = nil
     var dxmtVersion: String = "Missing"
     var hasDXVK: Bool = false
+    var dxvkInstalledTag: String = ""
+    var latestDXVKTag: String? = nil
+    var dxvkVersion: String = "Missing"
     var bottleCount: Int = 0
 
     var metalHudEnabled: Bool = false
     var gameModeEnabled: Bool = false
     var nvidiaSpoofEnabled: Bool = false
     var avxAndMsyncEnabled: Bool = false
+    var fullscreenCursorLockEnabled: Bool = false
     var cacheSizeBytes: Int64 = 0
 
     var formattedCacheSize: String {
         ByteCountFormatter.string(fromByteCount: cacheSizeBytes, countStyle: .file)
     }
 
+    static func normalizeTag(_ tag: String) -> String {
+        let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("v") {
+            return String(trimmed.dropFirst())
+        }
+        return trimmed
+    }
+
+    var gstreamerNeedsUpdate: Bool {
+        guard hasGStreamer, let latest = latestGStreamerTag else { return false }
+        let installedNorm = Self.normalizeTag(gstreamerInstalledTag)
+        let latestNorm = Self.normalizeTag(latest)
+        guard !installedNorm.isEmpty, !latestNorm.isEmpty else { return false }
+        if installedNorm == latestNorm || installedNorm.hasPrefix(latestNorm + ".") {
+            return false
+        }
+        return installedNorm.compare(latestNorm, options: .numeric) == .orderedAscending
+    }
+
+    var dxmtNeedsUpdate: Bool {
+        guard hasDXMT else { return false }
+        if dxmtInstalledTag.isEmpty {
+            return true
+        }
+        guard let latest = latestDXMTTag else { return false }
+        let installedNorm = Self.normalizeTag(dxmtInstalledTag)
+        let latestNorm = Self.normalizeTag(latest)
+        guard !installedNorm.isEmpty, !latestNorm.isEmpty else { return false }
+        return installedNorm.compare(latestNorm, options: .numeric) == .orderedAscending
+    }
+
+    var isGStreamerUpToDate: Bool {
+        hasGStreamer && !gstreamerNeedsUpdate
+    }
+
+    var isDXMTUpToDate: Bool {
+        hasDXMT && !dxmtNeedsUpdate
+    }
+
+    var dxvkNeedsUpdate: Bool {
+        guard hasDXVK else { return false }
+        if dxvkInstalledTag.isEmpty {
+            return true
+        }
+        guard let latest = latestDXVKTag else { return false }
+        return Self.normalizeTag(dxvkInstalledTag) != Self.normalizeTag(latest)
+    }
+
+    var isDXVKUpToDate: Bool {
+        hasDXVK && !dxvkNeedsUpdate
+    }
+
+    var hasUpdatesAvailable: Bool {
+        gstreamerNeedsUpdate || dxmtNeedsUpdate || dxvkNeedsUpdate
+    }
+
     var isReady: Bool {
-        crossoverExists && hasGStreamer && hasRpath && hasD3DMetal && hasDXMT
+        crossoverExists && isGStreamerUpToDate && hasRpath && hasD3DMetal && isDXMTUpToDate && isDXVKUpToDate
+    }
+
+    var runtimeStatusText: String {
+        if !crossoverExists || !hasGStreamer || !hasRpath || !hasD3DMetal || !hasDXMT || !hasDXVK {
+            return "Patch Available"
+        }
+        return hasUpdatesAvailable ? "Update Available" : "Up to Date"
     }
 }
 
@@ -100,6 +171,11 @@ final class BottleUtilityViewModel: ObservableObject {
     @Published private(set) var installedCrossOvers: [CrossOverInstallation] = []
     @Published var selectedCrossOverPath = "/Applications/CrossOver.app"
 
+    private var cachedLatestGStreamerTag: String?
+    private var cachedLatestDXMTTag: String?
+    private var cachedLatestDXVKTag: String?
+    private var lastReleaseCheckDate: Date?
+
     // Patcher options
     @Published var updateGStreamer = true
     @Published var updateDXMT = true
@@ -110,6 +186,7 @@ final class BottleUtilityViewModel: ObservableObject {
     @Published var toggleMetalHUD = false
     @Published var toggleNvidiaSpoof = false
     @Published var toggleGameMode = true
+    @Published var toggleFullscreenCursorLock = false
 
     @Published var logs: [String] = []
 
@@ -160,15 +237,45 @@ final class BottleUtilityViewModel: ObservableObject {
 
         let cxPath = cxAppPath
         let btlPath = bottlesPath
+        let cachedGst = cachedLatestGStreamerTag
+        let cachedDxmt = cachedLatestDXMTTag
+        let cachedDxvk = cachedLatestDXVKTag
+        let shouldFetchReleases = lastReleaseCheckDate.map { Date().timeIntervalSince($0) > 300 } ?? true
+
         Task.detached {
-            let next = Self.inspectStatus(cxAppPath: cxPath, bottlesPath: btlPath)
+            var latestGst = cachedGst
+            var latestDxmt = cachedDxmt
+            var latestDxvk = cachedDxvk
+            if shouldFetchReleases || latestGst == nil || latestDxmt == nil || latestDxvk == nil {
+                async let gstRel = try? self.fetchLatestGitHubRelease(repo: "Sikarugir-App/gstreamer")
+                async let dxmtRel = try? self.fetchLatestGitHubRelease(repo: "3Shain/dxmt")
+                async let dxvkRel = try? self.fetchLatestGitHubRelease(repo: "Gcenx/DXVK-macOS")
+                if let tag = await gstRel?.tagName { latestGst = tag }
+                if let tag = await dxmtRel?.tagName { latestDxmt = tag }
+                if let tag = await dxvkRel?.tagName { latestDxvk = tag }
+            }
+            let finalLatestGst = latestGst
+            let finalLatestDxmt = latestDxmt
+            let finalLatestDxvk = latestDxvk
+            let next = Self.inspectStatus(
+                cxAppPath: cxPath,
+                bottlesPath: btlPath,
+                latestGStreamerTag: finalLatestGst,
+                latestDXMTTag: finalLatestDxmt,
+                latestDXVKTag: finalLatestDxvk
+            )
             await MainActor.run {
                 guard self.selectedCrossOverPath == cxPath else { return }
+                if finalLatestGst != nil { self.cachedLatestGStreamerTag = finalLatestGst }
+                if finalLatestDxmt != nil { self.cachedLatestDXMTTag = finalLatestDxmt }
+                if finalLatestDxvk != nil { self.cachedLatestDXVKTag = finalLatestDxvk }
+                if shouldFetchReleases { self.lastReleaseCheckDate = Date() }
                 self.status = next
                 self.toggleMetalHUD = next.metalHudEnabled
                 self.toggleNvidiaSpoof = next.nvidiaSpoofEnabled
                 self.toggleGameMode = next.gameModeEnabled
                 self.enableAVXAndMSync = next.avxAndMsyncEnabled
+                self.toggleFullscreenCursorLock = next.fullscreenCursorLockEnabled
             }
         }
     }
@@ -239,9 +346,18 @@ final class BottleUtilityViewModel: ObservableObject {
         return (firstPath as NSString).expandingTildeInPath
     }
 
-    nonisolated static func inspectStatus(cxAppPath: String, bottlesPath: String) -> ComponentStatus {
+    nonisolated static func inspectStatus(
+        cxAppPath: String,
+        bottlesPath: String,
+        latestGStreamerTag: String? = nil,
+        latestDXMTTag: String? = nil,
+        latestDXVKTag: String? = nil
+    ) -> ComponentStatus {
         let fm = FileManager.default
         var next = ComponentStatus()
+        next.latestGStreamerTag = latestGStreamerTag
+        next.latestDXMTTag = latestDXMTTag
+        next.latestDXVKTag = latestDXVKTag
         next.crossoverExists = fm.fileExists(atPath: cxAppPath)
 
         if let items = try? fm.contentsOfDirectory(atPath: bottlesPath) {
@@ -264,10 +380,20 @@ final class BottleUtilityViewModel: ObservableObject {
                         next.avxAndMsyncEnabled = true
                     }
                 }
+                let userRegPath = "\(bottlesPath)/\(dir)/user.reg"
+                if let regContent = try? String(contentsOfFile: userRegPath, encoding: .utf8),
+                   regContent.range(of: #""CaptureDisplaysForFullscreen"\s*=\s*"[Yy]""#, options: .regularExpression) != nil {
+                    next.fullscreenCursorLockEnabled = true
+                }
             }
         }
 
         if next.crossoverExists {
+            let cxInfPath = "\(cxAppPath)/Contents/SharedSupport/CrossOver/share/crossover/bottle_data/crossover.inf"
+            if let infContent = try? String(contentsOfFile: cxInfPath, encoding: .utf8),
+               infContent.contains(#"HKCU,"Software\Wine\Mac Driver","CaptureDisplaysForFullscreen",2,"Y""#) {
+                next.fullscreenCursorLockEnabled = true
+            }
             let plistPath = "\(cxAppPath)/Contents/Info.plist"
             if let dict = NSDictionary(contentsOfFile: plistPath) {
                 let shortVer = dict["CFBundleShortVersionString"] as? String ?? "?"
@@ -283,10 +409,21 @@ final class BottleUtilityViewModel: ObservableObject {
             let libavPath = "\(runtimeBase)/gstreamer-1.0/libgstlibav.dylib"
             next.hasGStreamer = fm.fileExists(atPath: libavPath)
             if next.hasGStreamer {
+                let gstMarker = "\(runtimeBase)/GStreamer.framework/.bottleutility_version"
                 let gstPlist = "\(runtimeBase)/GStreamer.framework/Versions/Current/Resources/Info.plist"
-                if let gstDict = NSDictionary(contentsOfFile: gstPlist),
-                   let gstVer = gstDict["CFBundleShortVersionString"] as? String {
-                    next.gstreamerVersion = "v\(gstVer) (Full + FFmpeg)"
+                if let markerTag = try? String(contentsOfFile: gstMarker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+                   !markerTag.isEmpty {
+                    next.gstreamerInstalledTag = markerTag
+                } else if let gstDict = NSDictionary(contentsOfFile: gstPlist),
+                          let gstVer = gstDict["CFBundleShortVersionString"] as? String {
+                    next.gstreamerInstalledTag = gstVer
+                }
+
+                let displayTag = next.gstreamerInstalledTag.isEmpty ? "Full" : "v\(ComponentStatus.normalizeTag(next.gstreamerInstalledTag))"
+                if next.gstreamerNeedsUpdate, let latest = latestGStreamerTag {
+                    next.gstreamerVersion = "\(displayTag) (v\(ComponentStatus.normalizeTag(latest)) available)"
+                } else if !next.gstreamerInstalledTag.isEmpty {
+                    next.gstreamerVersion = "\(displayTag) (Full + FFmpeg)"
                 } else {
                     next.gstreamerVersion = "Full (GStreamer.framework)"
                 }
@@ -318,12 +455,59 @@ final class BottleUtilityViewModel: ObservableObject {
                 }
             }
 
-            let dxmtPath = "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib/dxmt/x86_64-windows/d3d11.dll"
+            let dxmtBase = "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib/dxmt"
+            let dxmtPath = "\(dxmtBase)/x86_64-windows/d3d11.dll"
             next.hasDXMT = fm.fileExists(atPath: dxmtPath)
-            next.dxmtVersion = next.hasDXMT ? "v0.80 Builtin" : "Missing"
+            if next.hasDXMT {
+                let dxmtMarker = "\(dxmtBase)/.bottleutility_version"
+                if let markerTag = try? String(contentsOfFile: dxmtMarker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+                   !markerTag.isEmpty {
+                    next.dxmtInstalledTag = markerTag
+                }
+                if next.dxmtInstalledTag.isEmpty {
+                    if let latest = latestDXMTTag {
+                        next.dxmtVersion = "Stock (v\(ComponentStatus.normalizeTag(latest)) available)"
+                    } else {
+                        next.dxmtVersion = "Stock (Builtin)"
+                    }
+                } else {
+                    let displayTag = "v\(ComponentStatus.normalizeTag(next.dxmtInstalledTag))"
+                    if next.dxmtNeedsUpdate, let latest = latestDXMTTag {
+                        next.dxmtVersion = "\(displayTag) (v\(ComponentStatus.normalizeTag(latest)) available)"
+                    } else {
+                        next.dxmtVersion = displayTag
+                    }
+                }
+            } else {
+                next.dxmtVersion = "Missing"
+            }
 
-            let dxvkPath = "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib/dxvk/x86_64-windows/dxgi.dll"
+            let dxvkBase = "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib/dxvk"
+            let dxvkPath = "\(dxvkBase)/x86_64-windows/d3d11.dll"
             next.hasDXVK = fm.fileExists(atPath: dxvkPath)
+            if next.hasDXVK {
+                let dxvkMarker = "\(dxvkBase)/.bottleutility_version"
+                if let markerTag = try? String(contentsOfFile: dxvkMarker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+                   !markerTag.isEmpty {
+                    next.dxvkInstalledTag = markerTag
+                }
+                if next.dxvkInstalledTag.isEmpty {
+                    if let latest = latestDXVKTag {
+                        next.dxvkVersion = "Stock (v\(ComponentStatus.normalizeTag(latest)) available)"
+                    } else {
+                        next.dxvkVersion = "Stock (Builtin)"
+                    }
+                } else {
+                    let displayTag = "v\(ComponentStatus.normalizeTag(next.dxvkInstalledTag))"
+                    if next.dxvkNeedsUpdate, let latest = latestDXVKTag {
+                        next.dxvkVersion = "\(displayTag) (v\(ComponentStatus.normalizeTag(latest)) available)"
+                    } else {
+                        next.dxvkVersion = displayTag
+                    }
+                }
+            } else {
+                next.dxvkVersion = "Missing"
+            }
 
             let wineGstPath = "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix/winegstreamer.so"
             if let data = try? Data(contentsOf: URL(fileURLWithPath: wineGstPath)),
@@ -420,6 +604,7 @@ final class BottleUtilityViewModel: ObservableObject {
                 try? fm.removeItem(at: frameworkURL)
 
                 try Self.runTool("/usr/bin/tar", arguments: ["-xJf", archiveURL.path, "-C", runtimeDir.path])
+                try? tag.write(to: frameworkURL.appendingPathComponent(".bottleutility_version"), atomically: true, encoding: .utf8)
 
                 await self.log("Cleaning conflicting stock GStreamer/GLib libraries & linking plugins...")
                 let conflictPrefixes = [
@@ -454,15 +639,19 @@ final class BottleUtilityViewModel: ObservableObject {
             if doDxmt {
                 await self.log("Resolving latest DXMT release from 3Shain/dxmt...")
                 let release = try? await self.fetchLatestGitHubRelease(repo: "3Shain/dxmt")
-                let dxmtURL = release?.assets.first(where: { $0.name.hasSuffix("builtin.tar.gz") })?.browserDownloadURL
-                    ?? URL(string: "https://github.com/3Shain/dxmt/releases/download/v0.80/dxmt-v0.80-builtin.tar.gz")!
-                await self.log("Downloading & extracting DXMT (\(dxmtURL.lastPathComponent))...")
+                let tag = release?.tagName ?? "v0.81"
+                let dxmtURL = release?.assets.first(where: { $0.name.hasSuffix(".tar.gz") && !$0.name.localizedCaseInsensitiveContains("debug") })?.browserDownloadURL
+                    ?? URL(string: "https://github.com/3Shain/dxmt/releases/download/v0.81/dxmt-v0.81.tar.gz")!
+                await self.log("Downloading & extracting DXMT \(tag) (\(dxmtURL.lastPathComponent))...")
                 let archiveURL = tempRoot.appendingPathComponent("dxmt.tar.gz")
+                let extractDir = tempRoot.appendingPathComponent("dxmt_extract", isDirectory: true)
+                try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
                 try await self.downloadFile(from: dxmtURL, to: archiveURL)
+                try Self.runTool("/usr/bin/tar", arguments: ["-xzf", archiveURL.path, "-C", extractDir.path])
 
                 let dxmtDir = sharedSupport.appendingPathComponent("lib/dxmt", isDirectory: true)
-                try fm.createDirectory(at: dxmtDir, withIntermediateDirectories: true)
-                try Self.runTool("/usr/bin/tar", arguments: ["-xzf", archiveURL.path, "-C", dxmtDir.path])
+                try Self.installDXMTLibraries(from: extractDir, to: dxmtDir, versionTag: tag)
+                await self.log("DXMT \(tag) installed.")
             }
 
             if doDxvk {
@@ -478,7 +667,8 @@ final class BottleUtilityViewModel: ObservableObject {
 
                     let dxvkDir = sharedSupport.appendingPathComponent("lib/dxvk", isDirectory: true)
                     try Self.copyDXVKLibraries(from: extractDir, to: dxvkDir)
-                    await self.log("DXVK updated.")
+                    try release.tagName.write(to: dxvkDir.appendingPathComponent(".bottleutility_version"), atomically: true, encoding: .utf8)
+                    await self.log("DXVK \(release.tagName) updated.")
                 }
             }
 
@@ -502,12 +692,14 @@ final class BottleUtilityViewModel: ObservableObject {
         let enableNvidia = toggleNvidiaSpoof
         let enableGM = toggleGameMode
         let enableAVX = enableAVXAndMSync
+        let enableCursorLock = toggleFullscreenCursorLock
         let cxPath = cxAppPath
         let cxName = selectedCrossOverName
         let btlPath = bottlesPath
 
         performBackgroundTask {
             await self.log("Applying bottle optimizations...")
+            await self.terminateCrossOverProcesses(cxAppPath: cxPath)
             await self.log("Updating CrossOver bottle configurations...")
 
             for confURL in Self.bottleConfURLs(in: btlPath) {
@@ -542,6 +734,15 @@ final class BottleUtilityViewModel: ObservableObject {
 
                 try Self.updateBottleEnvVar(at: confURL, key: "WINEMSYNC", value: enableAVX ? "1" : nil)
                 try Self.updateBottleEnvVar(at: confURL, key: "ROSETTA_ADVERTISE_AVX", value: enableAVX ? "1" : nil)
+
+                let userRegURL = confURL.deletingLastPathComponent().appendingPathComponent("user.reg")
+                try Self.updateBottleMacDriverCaptureDisplays(at: userRegURL, enabled: enableCursorLock)
+            }
+
+            let infUpdated = try Self.updateCrossOverInfCaptureDisplays(cxAppPath: cxPath, enabled: enableCursorLock)
+            if infUpdated {
+                await self.log("\(enableCursorLock ? "Enabled" : "Disabled") Fullscreen Cursor Lock in \(cxName) new-bottle template...")
+                try Self.clearQuarantineAndSign(appPath: cxPath)
             }
 
             if enableGM {
@@ -833,6 +1034,125 @@ final class BottleUtilityViewModel: ObservableObject {
         }
     }
 
+    nonisolated static func updateBottleMacDriverCaptureDisplays(at userRegURL: URL, enabled: Bool) throws {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: userRegURL.path) else { return }
+        var content = try String(contentsOf: userRegURL, encoding: .utf8)
+        let lines = content.components(separatedBy: "\n")
+        var filtered: [String] = []
+        var inMacDriver = false
+        var inserted = false
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+                if inMacDriver && enabled && !inserted {
+                    filtered.append(#""CaptureDisplaysForFullscreen"="Y""#)
+                    inserted = true
+                }
+                inMacDriver = trimmed.hasPrefix("[Software\\\\Wine\\\\Mac Driver]")
+                filtered.append(line)
+                continue
+            }
+
+            if inMacDriver && trimmed.hasPrefix(#""CaptureDisplaysForFullscreen"="#) {
+                if enabled && !inserted {
+                    filtered.append(#""CaptureDisplaysForFullscreen"="Y""#)
+                    inserted = true
+                }
+                continue
+            }
+
+            filtered.append(line)
+        }
+
+        if inMacDriver && enabled && !inserted {
+            filtered.append(#""CaptureDisplaysForFullscreen"="Y""#)
+            inserted = true
+        }
+
+        if enabled && !inserted {
+            if let last = filtered.last, !last.isEmpty {
+                filtered.append("")
+            }
+            filtered.append("[Software\\\\Wine\\\\Mac Driver]")
+            filtered.append(#""CaptureDisplaysForFullscreen"="Y""#)
+        }
+
+        content = filtered.joined(separator: "\n")
+        try content.write(to: userRegURL, atomically: true, encoding: .utf8)
+    }
+
+    @discardableResult
+    nonisolated static func updateCrossOverInfCaptureDisplays(cxAppPath: String, enabled: Bool) throws -> Bool {
+        let infURL = URL(fileURLWithPath: cxAppPath)
+            .appendingPathComponent("Contents/SharedSupport/CrossOver/share/crossover/bottle_data/crossover.inf")
+        guard FileManager.default.fileExists(atPath: infURL.path) else { return false }
+
+        let original = try String(contentsOf: infURL, encoding: .utf8)
+        let entry = #"HKCU,"Software\Wine\Mac Driver","CaptureDisplaysForFullscreen",2,"Y""#
+        var updated = original
+
+        if enabled {
+            if !original.contains(entry) {
+                if let range = updated.range(of: "[ODBCReg]") {
+                    updated.insert(contentsOf: "\(entry)\n\n", at: range.lowerBound)
+                } else {
+                    updated += "\n\(entry)\n"
+                }
+            }
+        } else {
+            let lines = updated.components(separatedBy: "\n").filter {
+                !$0.contains(#""CaptureDisplaysForFullscreen""#)
+            }
+            updated = lines.joined(separator: "\n")
+        }
+
+        guard updated != original else { return false }
+        try updated.write(to: infURL, atomically: true, encoding: .utf8)
+        return true
+    }
+
+    nonisolated static func installDXMTLibraries(from extractDir: URL, to dxmtDir: URL, versionTag: String) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: dxmtDir, withIntermediateDirectories: true)
+
+        // Clean up any stale versioned subdirectories left by older extractions (e.g. lib/dxmt/v0.80)
+        if let existing = try? fm.contentsOfDirectory(at: dxmtDir, includingPropertiesForKeys: nil) {
+            for item in existing where item.lastPathComponent.hasPrefix("v") {
+                try? fm.removeItem(at: item)
+            }
+        }
+
+        // DXMT archives wrap files inside a top-level version directory (e.g. v0.81/)
+        let topEntries = (try? fm.contentsOfDirectory(at: extractDir, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        let payloadRoot: URL
+        if topEntries.count == 1,
+           (try? topEntries[0].resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            payloadRoot = topEntries[0]
+        } else {
+            payloadRoot = extractDir
+        }
+
+        let archFolders = ["x86_64-windows", "i386-windows", "x86_64-unix", "aarch64-windows", "aarch64-unix"]
+        for folder in archFolders {
+            let srcDir = payloadRoot.appendingPathComponent(folder, isDirectory: true)
+            guard fm.fileExists(atPath: srcDir.path) else { continue }
+            let dstDir = dxmtDir.appendingPathComponent(folder, isDirectory: true)
+            try fm.createDirectory(at: dstDir, withIntermediateDirectories: true)
+
+            if let files = try? fm.contentsOfDirectory(at: srcDir, includingPropertiesForKeys: nil) {
+                for file in files {
+                    let dstFile = dstDir.appendingPathComponent(file.lastPathComponent)
+                    try? fm.removeItem(at: dstFile)
+                    try fm.copyItem(at: file, to: dstFile)
+                }
+            }
+        }
+
+        try versionTag.write(to: dxmtDir.appendingPathComponent(".bottleutility_version"), atomically: true, encoding: .utf8)
+    }
+
     nonisolated static func copyDXVKLibraries(from extractDir: URL, to dxvkDir: URL) throws {
         let fm = FileManager.default
         let x64Dest = dxvkDir.appendingPathComponent("x86_64-windows", isDirectory: true)
@@ -843,11 +1163,11 @@ final class BottleUtilityViewModel: ObservableObject {
         if let enumerator = fm.enumerator(at: extractDir, includingPropertiesForKeys: nil) {
             for case let fileURL as URL in enumerator where fileURL.pathExtension.lowercased() == "dll" {
                 let parent = fileURL.deletingLastPathComponent().lastPathComponent.lowercased()
-                if parent == "x64" {
+                if parent == "x64" || parent == "x86_64-windows" {
                     let dest = x64Dest.appendingPathComponent(fileURL.lastPathComponent)
                     try? fm.removeItem(at: dest)
                     try fm.copyItem(at: fileURL, to: dest)
-                } else if parent == "x32" {
+                } else if parent == "x32" || parent == "i386-windows" {
                     let dest = x32Dest.appendingPathComponent(fileURL.lastPathComponent)
                     try? fm.removeItem(at: dest)
                     try fm.copyItem(at: fileURL, to: dest)
@@ -1075,7 +1395,7 @@ struct ContentView: View {
         Form {
             Section {
                 LabeledContent("GStreamer + FFmpeg") {
-                    statusBadge(text: vm.status.gstreamerVersion, ok: vm.status.hasGStreamer)
+                    statusBadge(text: vm.status.gstreamerVersion, ok: vm.status.isGStreamerUpToDate)
                 }
                 LabeledContent("winegstreamer.so Link") {
                     statusBadge(text: vm.status.hasRpath ? "Linked" : "Unpatched", ok: vm.status.hasRpath)
@@ -1084,13 +1404,16 @@ struct ContentView: View {
                     statusBadge(text: vm.status.d3dMetalVersion, ok: vm.status.hasD3DMetal)
                 }
                 LabeledContent("DXMT (DirectX 11 to Metal)") {
-                    statusBadge(text: vm.status.dxmtVersion, ok: vm.status.hasDXMT)
+                    statusBadge(text: vm.status.dxmtVersion, ok: vm.status.isDXMTUpToDate)
+                }
+                LabeledContent("DXVK-macOS (DirectX 10/11)") {
+                    statusBadge(text: vm.status.dxvkVersion, ok: vm.status.isDXVKUpToDate)
                 }
             } header: {
                 HStack {
                     Text("\(vm.selectedCrossOverName) Runtime")
                     Spacer()
-                    Text(vm.status.isReady ? "Up to Date" : "Patch Available")
+                    Text(vm.status.runtimeStatusText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1167,6 +1490,9 @@ struct ContentView: View {
                     .disabled(vm.isBusy)
                 Toggle("MSync + Rosetta 2 AVX", isOn: $vm.enableAVXAndMSync)
                     .disabled(vm.isBusy)
+                Toggle("Fullscreen Cursor Lock", isOn: $vm.toggleFullscreenCursorLock)
+                    .disabled(vm.isBusy)
+                    .help("Sets CaptureDisplaysForFullscreen=Y in existing bottles and new-bottle templates to stop the cursor from flashing in fullscreen games (keeps native Apple cursor; may block Cmd+Tab while fullscreen).")
             }
         }
         .formStyle(.grouped)
