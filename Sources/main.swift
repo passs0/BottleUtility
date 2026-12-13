@@ -243,6 +243,25 @@ final class BottleUtilityViewModel: ObservableObject {
         let shouldFetchReleases = lastReleaseCheckDate.map { Date().timeIntervalSince($0) > 300 } ?? true
 
         Task.detached {
+            // 1. Immediately populate local status so the UI never flashes "Not found" while waiting on GitHub
+            let immediate = Self.inspectStatus(
+                cxAppPath: cxPath,
+                bottlesPath: btlPath,
+                latestGStreamerTag: cachedGst,
+                latestDXMTTag: cachedDxmt,
+                latestDXVKTag: cachedDxvk
+            )
+            await MainActor.run {
+                guard self.selectedCrossOverPath == cxPath else { return }
+                self.status = immediate
+                self.toggleMetalHUD = immediate.metalHudEnabled
+                self.toggleNvidiaSpoof = immediate.nvidiaSpoofEnabled
+                self.toggleGameMode = immediate.gameModeEnabled
+                self.enableAVXAndMSync = immediate.avxAndMsyncEnabled
+                self.toggleFullscreenCursorLock = immediate.fullscreenCursorLockEnabled
+            }
+
+            // 2. Fetch latest GitHub releases in the background and refresh update badges
             var latestGst = cachedGst
             var latestDxmt = cachedDxmt
             var latestDxvk = cachedDxvk
@@ -430,28 +449,30 @@ final class BottleUtilityViewModel: ObservableObject {
             }
 
             let gptkBase = "\(cxAppPath)/Contents/SharedSupport/CrossOver/\(appleGptkSubdir(for: cxAppPath))"
-            let d3dMetalBin = "\(gptkBase)/external/D3DMetal.framework/D3DMetal"
+            let d3dMetalFramework = "\(gptkBase)/external/D3DMetal.framework"
+            let d3dMetalBin = "\(d3dMetalFramework)/D3DMetal"
             next.hasD3DMetal = fm.fileExists(atPath: d3dMetalBin)
+            var currentD3DMetalVer: String? = nil
             if next.hasD3DMetal {
-                let d3dPlist = "\(gptkBase)/external/D3DMetal.framework/Resources/Info.plist"
-                if let d3dDict = NSDictionary(contentsOfFile: d3dPlist),
-                   let ver = d3dDict["CFBundleShortVersionString"] as? String {
+                if let ver = readD3DMetalVersion(at: d3dMetalFramework) {
+                    currentD3DMetalVer = ver
                     next.d3dMetalVersion = "v\(ver)"
                 } else {
                     next.d3dMetalVersion = "Installed (Protected)"
                 }
             }
 
+            let gptkCustomMarker = "\(gptkBase)/.bottleutility_gptk_installed"
+            let isCustomGPTK = fm.fileExists(atPath: gptkCustomMarker)
             let backupBase = gptkBackupDir(for: cxAppPath)
-            let backupBin = "\(backupBase)/external/D3DMetal.framework/D3DMetal"
-            next.hasD3DMetalBackup = fm.fileExists(atPath: backupBin)
-            if next.hasD3DMetalBackup {
-                let backupPlist = "\(backupBase)/external/D3DMetal.framework/Resources/Info.plist"
-                if let backupDict = NSDictionary(contentsOfFile: backupPlist),
-                   let ver = backupDict["CFBundleShortVersionString"] as? String {
-                    next.d3dMetalBackupVersion = "v\(ver)"
-                } else {
-                    next.d3dMetalBackupVersion = "Stock"
+            let backupFramework = "\(backupBase)/external/D3DMetal.framework"
+            let backupBin = "\(backupFramework)/D3DMetal"
+            if fm.fileExists(atPath: backupBin) {
+                let backupVer = readD3DMetalVersion(at: backupFramework)
+                let backupIsStale = !isCustomGPTK && backupVer != nil && currentD3DMetalVer != nil && backupVer != currentD3DMetalVer
+                if !backupIsStale {
+                    next.hasD3DMetalBackup = true
+                    next.d3dMetalBackupVersion = backupVer.map { "v\($0)" } ?? "Stock"
                 }
             }
 
@@ -856,8 +877,11 @@ final class BottleUtilityViewModel: ObservableObject {
 
             let backupURL = URL(fileURLWithPath: backupDir, isDirectory: true)
             let backupBin = backupURL.appendingPathComponent("external/D3DMetal.framework/D3DMetal")
-            if !fm.fileExists(atPath: backupBin.path) && fm.fileExists(atPath: targetGPTK.path) {
+            let customMarker = targetGPTK.appendingPathComponent(".bottleutility_gptk_installed")
+            let shouldRefreshBackup = !fm.fileExists(atPath: backupBin.path) || !fm.fileExists(atPath: customMarker.path)
+            if shouldRefreshBackup && fm.fileExists(atPath: targetGPTK.path) {
                 await self.log("Backing up stock CrossOver D3DMetal to \(backupDir)...")
+                try? fm.removeItem(at: backupURL)
                 try fm.createDirectory(at: backupURL, withIntermediateDirectories: true)
                 try Self.runTool("/usr/bin/ditto", arguments: [targetGPTK.path, backupURL.path])
             } else {
@@ -872,6 +896,7 @@ final class BottleUtilityViewModel: ObservableObject {
             try? fm.removeItem(at: destWine)
             try Self.runTool("/usr/bin/ditto", arguments: [srcExternal.path, destExternal.path])
             try Self.runTool("/usr/bin/ditto", arguments: [srcWine.path, destWine.path])
+            try newVersion.write(to: customMarker, atomically: true, encoding: .utf8)
 
             await self.log("Clearing quarantine, re-signing \(cxName), and purging D3DMetal shader caches...")
             try Self.clearQuarantineAndSign(appPath: cxPath, quarantineTarget: targetGPTK.path)
@@ -908,6 +933,7 @@ final class BottleUtilityViewModel: ObservableObject {
             try? fm.removeItem(at: destWine)
             try Self.runTool("/usr/bin/ditto", arguments: [backupExternal.path, destExternal.path])
             try Self.runTool("/usr/bin/ditto", arguments: [backupWine.path, destWine.path])
+            try? fm.removeItem(at: targetGPTK.appendingPathComponent(".bottleutility_gptk_installed"))
 
             await self.log("Clearing quarantine, re-signing \(cxName), and purging D3DMetal shader caches...")
             try Self.clearQuarantineAndSign(appPath: cxPath, quarantineTarget: targetGPTK.path)
@@ -1113,6 +1139,18 @@ final class BottleUtilityViewModel: ObservableObject {
         return true
     }
 
+    nonisolated static func readD3DMetalVersion(at frameworkPath: String) -> String? {
+        for plistName in ["Info.plist", "version.plist"] {
+            let plistPath = "\(frameworkPath)/Resources/\(plistName)"
+            if let dict = NSDictionary(contentsOfFile: plistPath),
+               let ver = dict["CFBundleShortVersionString"] as? String,
+               !ver.isEmpty {
+                return ver
+            }
+        }
+        return nil
+    }
+
     nonisolated static func installDXMTLibraries(from extractDir: URL, to dxmtDir: URL, versionTag: String) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: dxmtDir, withIntermediateDirectories: true)
@@ -1302,7 +1340,7 @@ struct ContentView: View {
                 .navigationTitle(vm.activeTab.rawValue)
                 .navigationSubtitle("\(vm.selectedCrossOverName) • v\(vm.status.versionString) • \(vm.status.bottleCount) Bottle\(vm.status.bottleCount == 1 ? "" : "s")")
         }
-        .frame(minWidth: 740, idealWidth: 800, minHeight: 640, idealHeight: 660)
+        .frame(minWidth: 740, idealWidth: 800, minHeight: 700, idealHeight: 720)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if vm.installedCrossOvers.count > 1 {
@@ -1394,12 +1432,6 @@ struct ContentView: View {
     private var patcherView: some View {
         Form {
             Section {
-                LabeledContent("GStreamer + FFmpeg") {
-                    statusBadge(text: vm.status.gstreamerVersion, ok: vm.status.isGStreamerUpToDate)
-                }
-                LabeledContent("winegstreamer.so Link") {
-                    statusBadge(text: vm.status.hasRpath ? "Linked" : "Unpatched", ok: vm.status.hasRpath)
-                }
                 LabeledContent("Apple D3DMetal") {
                     statusBadge(text: vm.status.d3dMetalVersion, ok: vm.status.hasD3DMetal)
                 }
@@ -1408,6 +1440,12 @@ struct ContentView: View {
                 }
                 LabeledContent("DXVK-macOS (DirectX 10/11)") {
                     statusBadge(text: vm.status.dxvkVersion, ok: vm.status.isDXVKUpToDate)
+                }
+                LabeledContent("GStreamer + FFmpeg") {
+                    statusBadge(text: vm.status.gstreamerVersion, ok: vm.status.isGStreamerUpToDate)
+                }
+                LabeledContent("winegstreamer.so Link") {
+                    statusBadge(text: vm.status.hasRpath ? "Linked" : "Unpatched", ok: vm.status.hasRpath)
                 }
             } header: {
                 HStack {
@@ -1420,11 +1458,11 @@ struct ContentView: View {
             }
 
             Section("Patch Options") {
-                Toggle("Full GStreamer + FFmpeg Runtime", isOn: $vm.updateGStreamer)
-                    .disabled(vm.isBusy)
                 Toggle("Latest DXMT Builtin Release", isOn: $vm.updateDXMT)
                     .disabled(vm.isBusy)
                 Toggle("Latest DXVK-macOS", isOn: $vm.updateDXVK)
+                    .disabled(vm.isBusy)
+                Toggle("Full GStreamer + FFmpeg Runtime", isOn: $vm.updateGStreamer)
                     .disabled(vm.isBusy)
                 Toggle("Enable MSync + Rosetta 2 AVX", isOn: $vm.enableAVXAndMSync)
                     .disabled(vm.isBusy)
@@ -1484,9 +1522,9 @@ struct ContentView: View {
             Section("Graphics & System Integration") {
                 Toggle("Apple Metal Performance HUD", isOn: $vm.toggleMetalHUD)
                     .disabled(vm.isBusy)
-                Toggle("macOS Game Mode", isOn: $vm.toggleGameMode)
-                    .disabled(vm.isBusy)
                 Toggle("D3DMetal NVIDIA RTX Spoofing", isOn: $vm.toggleNvidiaSpoof)
+                    .disabled(vm.isBusy)
+                Toggle("macOS Game Mode", isOn: $vm.toggleGameMode)
                     .disabled(vm.isBusy)
                 Toggle("MSync + Rosetta 2 AVX", isOn: $vm.enableAVXAndMSync)
                     .disabled(vm.isBusy)
