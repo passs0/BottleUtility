@@ -97,67 +97,114 @@ enum FSR4Integration {
         return false
     }
 
-    /// Injects `LC_LOAD_DYLIB @loader_path/libfsr4hook.dylib` into a staged `D3DMetal` Mach-O binary and ad-hoc signs it.
+    /// Injects `LC_LOAD_DYLIB @loader_path/libfsr4hook.dylib` into a staged `D3DMetal` Mach-O binary (thin or universal) and ad-hoc signs it.
     static func patchD3DMetalBinary(at binaryURL: URL) throws {
         var bytes = try Data(contentsOf: binaryURL)
         let invalid = BottleUtilityError.message("Unsupported D3DMetal Mach-O layout. No changes made.")
 
-        func word(_ offset: Int) throws -> Int {
+        func readUInt32LE(_ offset: Int) throws -> Int {
             guard offset >= 0, offset + 4 <= bytes.count else { throw invalid }
             return bytes.withUnsafeBytes { Int($0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
         }
 
-        // MH_MAGIC_64 (0xfeedfacf), CPU_TYPE_X86_64 (0x01000007)
-        guard try word(0) == 0xfeedfacf, try word(4) == 0x01000007 else {
-            throw invalid
-        }
-        if bytes.range(of: loadCommandData) != nil {
-            return
+        func readUInt32BE(_ offset: Int) throws -> UInt32 {
+            guard offset >= 0, offset + 4 <= bytes.count else { throw invalid }
+            return bytes.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
         }
 
-        let count = try word(16)
-        let size = try word(20)
-        let end = 32 + size
-        var cursor = 32
-        var textOffset = 0
+        func readUInt64BE(_ offset: Int) throws -> UInt64 {
+            guard offset >= 0, offset + 8 <= bytes.count else { throw invalid }
+            return bytes.withUnsafeBytes { UInt64(bigEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt64.self)) }
+        }
 
-        for _ in 0..<count {
-            let cmd = try word(cursor)
-            let length = try word(cursor + 4)
-            guard length >= 8, cursor + length <= end, end <= bytes.count else { throw invalid }
-            if cmd == 0x19 { // LC_SEGMENT_64
-                let sectionCount = try word(cursor + 64)
-                guard 72 + 80 * sectionCount <= length else { throw invalid }
-                for index in 0..<sectionCount {
-                    let section = cursor + 72 + index * 80
-                    if bytes[section..<(section + 7)].elementsEqual("__text\0".utf8) {
-                        textOffset = try word(section + 48)
+        func patchSlice(base: Int, sliceSize: Int, required: Bool) throws {
+            let sliceEnd = base + sliceSize
+            guard base >= 0, sliceEnd <= bytes.count, sliceSize >= 32 else { throw invalid }
+
+            let magic = try readUInt32LE(base)
+            let cpuType = try readUInt32LE(base + 4)
+            guard magic == 0xfeedfacf, cpuType == 0x01000007 || cpuType == 0x0100000c else {
+                if required { throw invalid }
+                return
+            }
+
+            let sliceData = bytes[base..<sliceEnd]
+            if sliceData.range(of: loadCommandData) != nil {
+                return
+            }
+
+            let count = try readUInt32LE(base + 16)
+            let size = try readUInt32LE(base + 20)
+            let headerEnd = base + 32 + size
+            var cursor = base + 32
+            var textFileOffset = 0
+
+            for _ in 0..<count {
+                let cmd = try readUInt32LE(cursor)
+                let length = try readUInt32LE(cursor + 4)
+                guard length >= 8, cursor + length <= headerEnd, headerEnd <= sliceEnd else { throw invalid }
+                if cmd == 0x19 { // LC_SEGMENT_64
+                    let sectionCount = try readUInt32LE(cursor + 64)
+                    guard 72 + 80 * sectionCount <= length else { throw invalid }
+                    for index in 0..<sectionCount {
+                        let section = cursor + 72 + index * 80
+                        if bytes[section..<(section + 7)].elementsEqual("__text\0".utf8) {
+                            textFileOffset = try readUInt32LE(section + 48)
+                        }
                     }
                 }
+                cursor += length
             }
-            cursor += length
-        }
 
-        let commandLength = (24 + loadCommandData.count + 8) & ~7
-        guard cursor == end,
-              end + commandLength <= textOffset,
-              textOffset <= bytes.count,
-              bytes[end..<(end + commandLength)].allSatisfy({ $0 == 0 }) else {
-            throw invalid
-        }
-
-        func put(_ offset: Int, _ value: Int) {
-            withUnsafeBytes(of: UInt32(value).littleEndian) {
-                bytes.replaceSubrange(offset..<(offset + 4), with: $0)
+            let commandLength = (24 + loadCommandData.count + 8) & ~7
+            let textOffset = base + textFileOffset
+            guard cursor == headerEnd,
+                  textFileOffset > 0,
+                  textOffset <= sliceEnd else {
+                throw invalid
             }
+
+            guard headerEnd + commandLength <= textOffset,
+                  bytes[headerEnd..<(headerEnd + commandLength)].allSatisfy({ $0 == 0 }) else {
+                if required { throw invalid }
+                return
+            }
+
+            func putLE(_ offset: Int, _ value: Int) {
+                withUnsafeBytes(of: UInt32(value).littleEndian) {
+                    bytes.replaceSubrange(offset..<(offset + 4), with: $0)
+                }
+            }
+
+            putLE(base + 16, count + 1)
+            putLE(base + 20, size + commandLength)
+            for (index, value) in [12, commandLength, 24, 0, 65536, 65536].enumerated() {
+                putLE(headerEnd + index * 4, value)
+            }
+            bytes.replaceSubrange((headerEnd + 24)..<(headerEnd + 24 + loadCommandData.count), with: loadCommandData)
         }
 
-        put(16, count + 1)
-        put(20, size + commandLength)
-        for (index, value) in [12, commandLength, 24, 0, 65536, 65536].enumerated() {
-            put(end + index * 4, value)
+        let topMagicBE = try readUInt32BE(0)
+        if topMagicBE == 0xcafebabe || topMagicBE == 0xcafebabf {
+            let is64 = (topMagicBE == 0xcafebabf)
+            let archCount = Int(try readUInt32BE(4))
+            let archStride = is64 ? 32 : 20
+            var patchedX86 = false
+
+            for index in 0..<archCount {
+                let entry = 8 + index * archStride
+                let cpu = Int(try readUInt32BE(entry))
+                let sliceOffset = is64 ? Int(try readUInt64BE(entry + 8)) : Int(try readUInt32BE(entry + 8))
+                let sliceSize = is64 ? Int(try readUInt64BE(entry + 16)) : Int(try readUInt32BE(entry + 12))
+                let isX86 = (cpu == 0x01000007)
+                try patchSlice(base: sliceOffset, sliceSize: sliceSize, required: isX86)
+                if isX86 { patchedX86 = true }
+            }
+
+            guard patchedX86 else { throw invalid }
+        } else {
+            try patchSlice(base: 0, sliceSize: bytes.count, required: true)
         }
-        bytes.replaceSubrange((end + 24)..<(end + 24 + loadCommandData.count), with: loadCommandData)
 
         try bytes.write(to: binaryURL)
         try BottleUtilityViewModel.runTool(
