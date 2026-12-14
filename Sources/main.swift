@@ -24,6 +24,11 @@ struct ComponentStatus {
     var dxvkInstalledTag: String = ""
     var latestDXVKTag: String? = nil
     var dxvkVersion: String = "Missing"
+    var hasFSR4: Bool = false
+    var fsr4InstalledTag: String = ""
+    var latestFSR4Tag: String? = nil
+    var fsr4Version: String = "Not Installed"
+    var fsr4PanelEnabled: Bool = false
     var bottleCount: Int = 0
 
     var metalHudEnabled: Bool = false
@@ -89,8 +94,20 @@ struct ComponentStatus {
         hasDXVK && !dxvkNeedsUpdate
     }
 
+    var fsr4NeedsUpdate: Bool {
+        guard hasFSR4, let latest = latestFSR4Tag else { return false }
+        let installedNorm = Self.normalizeTag(fsr4InstalledTag)
+        let latestNorm = Self.normalizeTag(FSR4Integration.normalizeReleaseTag(latest))
+        guard !installedNorm.isEmpty, !latestNorm.isEmpty else { return false }
+        return installedNorm.compare(latestNorm, options: .numeric) == .orderedAscending
+    }
+
+    var isFSR4UpToDate: Bool {
+        hasFSR4 && !fsr4NeedsUpdate
+    }
+
     var hasUpdatesAvailable: Bool {
-        gstreamerNeedsUpdate || dxmtNeedsUpdate || dxvkNeedsUpdate
+        gstreamerNeedsUpdate || dxmtNeedsUpdate || dxvkNeedsUpdate || fsr4NeedsUpdate
     }
 
     var isReady: Bool {
@@ -174,12 +191,14 @@ final class BottleUtilityViewModel: ObservableObject {
     private var cachedLatestGStreamerTag: String?
     private var cachedLatestDXMTTag: String?
     private var cachedLatestDXVKTag: String?
+    private var cachedLatestFSR4Tag: String?
     private var lastReleaseCheckDate: Date?
 
     // Patcher options
     @Published var updateGStreamer = true
     @Published var updateDXMT = true
     @Published var updateDXVK = true
+    @Published var updateFSR4 = false
     @Published var enableAVXAndMSync = true
 
     // Optimization options
@@ -187,6 +206,7 @@ final class BottleUtilityViewModel: ObservableObject {
     @Published var toggleNvidiaSpoof = false
     @Published var toggleGameMode = true
     @Published var toggleFullscreenCursorLock = false
+    @Published var toggleFSR4Panel = false
 
     @Published var logs: [String] = []
 
@@ -240,6 +260,7 @@ final class BottleUtilityViewModel: ObservableObject {
         let cachedGst = cachedLatestGStreamerTag
         let cachedDxmt = cachedLatestDXMTTag
         let cachedDxvk = cachedLatestDXVKTag
+        let cachedFsr4 = cachedLatestFSR4Tag
         let shouldFetchReleases = lastReleaseCheckDate.map { Date().timeIntervalSince($0) > 300 } ?? true
 
         Task.detached {
@@ -249,7 +270,8 @@ final class BottleUtilityViewModel: ObservableObject {
                 bottlesPath: btlPath,
                 latestGStreamerTag: cachedGst,
                 latestDXMTTag: cachedDxmt,
-                latestDXVKTag: cachedDxvk
+                latestDXVKTag: cachedDxvk,
+                latestFSR4Tag: cachedFsr4
             )
             await MainActor.run {
                 guard self.selectedCrossOverPath == cxPath else { return }
@@ -259,35 +281,42 @@ final class BottleUtilityViewModel: ObservableObject {
                 self.toggleGameMode = immediate.gameModeEnabled
                 self.enableAVXAndMSync = immediate.avxAndMsyncEnabled
                 self.toggleFullscreenCursorLock = immediate.fullscreenCursorLockEnabled
+                self.toggleFSR4Panel = immediate.fsr4PanelEnabled
             }
 
             // 2. Fetch latest GitHub releases in the background and refresh update badges
             var latestGst = cachedGst
             var latestDxmt = cachedDxmt
             var latestDxvk = cachedDxvk
-            if shouldFetchReleases || latestGst == nil || latestDxmt == nil || latestDxvk == nil {
+            var latestFsr4 = cachedFsr4
+            if shouldFetchReleases || latestGst == nil || latestDxmt == nil || latestDxvk == nil || latestFsr4 == nil {
                 async let gstRel = try? self.fetchLatestGitHubRelease(repo: "Sikarugir-App/gstreamer")
                 async let dxmtRel = try? self.fetchLatestGitHubRelease(repo: "3Shain/dxmt")
                 async let dxvkRel = try? self.fetchLatestGitHubRelease(repo: "Gcenx/DXVK-macOS")
+                async let fsr4Rel = try? self.fetchLatestGitHubRelease(repo: FSR4Integration.repo)
                 if let tag = await gstRel?.tagName { latestGst = tag }
                 if let tag = await dxmtRel?.tagName { latestDxmt = tag }
                 if let tag = await dxvkRel?.tagName { latestDxvk = tag }
+                if let tag = await fsr4Rel?.tagName { latestFsr4 = tag }
             }
             let finalLatestGst = latestGst
             let finalLatestDxmt = latestDxmt
             let finalLatestDxvk = latestDxvk
+            let finalLatestFsr4 = latestFsr4
             let next = Self.inspectStatus(
                 cxAppPath: cxPath,
                 bottlesPath: btlPath,
                 latestGStreamerTag: finalLatestGst,
                 latestDXMTTag: finalLatestDxmt,
-                latestDXVKTag: finalLatestDxvk
+                latestDXVKTag: finalLatestDxvk,
+                latestFSR4Tag: finalLatestFsr4
             )
             await MainActor.run {
                 guard self.selectedCrossOverPath == cxPath else { return }
                 if finalLatestGst != nil { self.cachedLatestGStreamerTag = finalLatestGst }
                 if finalLatestDxmt != nil { self.cachedLatestDXMTTag = finalLatestDxmt }
                 if finalLatestDxvk != nil { self.cachedLatestDXVKTag = finalLatestDxvk }
+                if finalLatestFsr4 != nil { self.cachedLatestFSR4Tag = finalLatestFsr4 }
                 if shouldFetchReleases { self.lastReleaseCheckDate = Date() }
                 self.status = next
                 self.toggleMetalHUD = next.metalHudEnabled
@@ -295,6 +324,7 @@ final class BottleUtilityViewModel: ObservableObject {
                 self.toggleGameMode = next.gameModeEnabled
                 self.enableAVXAndMSync = next.avxAndMsyncEnabled
                 self.toggleFullscreenCursorLock = next.fullscreenCursorLockEnabled
+                self.toggleFSR4Panel = next.fsr4PanelEnabled
             }
         }
     }
@@ -370,13 +400,15 @@ final class BottleUtilityViewModel: ObservableObject {
         bottlesPath: String,
         latestGStreamerTag: String? = nil,
         latestDXMTTag: String? = nil,
-        latestDXVKTag: String? = nil
+        latestDXVKTag: String? = nil,
+        latestFSR4Tag: String? = nil
     ) -> ComponentStatus {
         let fm = FileManager.default
         var next = ComponentStatus()
         next.latestGStreamerTag = latestGStreamerTag
         next.latestDXMTTag = latestDXMTTag
         next.latestDXVKTag = latestDXVKTag
+        next.latestFSR4Tag = latestFSR4Tag
         next.crossoverExists = fm.fileExists(atPath: cxAppPath)
 
         if let items = try? fm.contentsOfDirectory(atPath: bottlesPath) {
@@ -535,6 +567,36 @@ final class BottleUtilityViewModel: ObservableObject {
                let needle = "GStreamer.framework/Versions/Current/lib".data(using: .utf8) {
                 next.hasRpath = data.range(of: needle) != nil
             }
+
+            let gptkSubdir = appleGptkSubdir(for: cxAppPath)
+            next.hasFSR4 = FSR4Integration.isInstalled(cxAppPath: cxAppPath, gptkSubdir: gptkSubdir)
+            next.fsr4PanelEnabled = FSR4Integration.isPanelEnabled(in: bottlesPath)
+            if next.hasFSR4 {
+                next.fsr4InstalledTag = FSR4Integration.installedVersionTag()
+                if next.fsr4InstalledTag.isEmpty {
+                    if let latest = latestFSR4Tag {
+                        let latestNorm = ComponentStatus.normalizeTag(FSR4Integration.normalizeReleaseTag(latest))
+                        next.fsr4Version = "Installed (v\(latestNorm) available)"
+                    } else {
+                        next.fsr4Version = "Installed"
+                    }
+                } else {
+                    let displayTag = "v\(ComponentStatus.normalizeTag(next.fsr4InstalledTag))"
+                    if next.fsr4NeedsUpdate, let latest = latestFSR4Tag {
+                        let latestNorm = ComponentStatus.normalizeTag(FSR4Integration.normalizeReleaseTag(latest))
+                        next.fsr4Version = "\(displayTag) (v\(latestNorm) available)"
+                    } else {
+                        next.fsr4Version = displayTag
+                    }
+                }
+            } else if !FSR4Integration.isSupportedMacOS {
+                next.fsr4Version = "Requires macOS 26+"
+            } else if let latest = latestFSR4Tag {
+                let latestNorm = ComponentStatus.normalizeTag(FSR4Integration.normalizeReleaseTag(latest))
+                next.fsr4Version = "Not Installed (v\(latestNorm) available)"
+            } else {
+                next.fsr4Version = "Not Installed"
+            }
         }
 
         // Calculate cache sizes
@@ -591,11 +653,14 @@ final class BottleUtilityViewModel: ObservableObject {
         let doGst = updateGStreamer
         let doDxmt = updateDXMT
         let doDxvk = updateDXVK
+        let doFsr4 = updateFSR4
+        let doFsr4Panel = toggleFSR4Panel
         let doPerf = enableAVXAndMSync
         let cxPath = cxAppPath
         let cxName = selectedCrossOverName
         let btlPath = bottlesPath
         let runtimeSubdir = Self.runtimeLibSubdir(for: cxPath)
+        let gptkSubdir = Self.appleGptkSubdir(for: cxPath)
 
         performBackgroundTask {
             await self.log("Starting Bottle Utility patch on \(cxName).app...")
@@ -703,8 +768,59 @@ final class BottleUtilityViewModel: ObservableObject {
 
             await self.log("Clearing quarantine, re-signing \(cxName).app & resetting caches...")
             try Self.clearQuarantineAndSign(appPath: cxPath)
+
+            if doFsr4 {
+                guard FSR4Integration.isSupportedMacOS else {
+                    throw BottleUtilityError.message("FSR 4 (FSR4Mac) requires macOS 26 or newer.")
+                }
+                await self.log("Resolving latest FSR4Mac release from \(FSR4Integration.repo)...")
+                let release = try await self.fetchLatestGitHubRelease(repo: FSR4Integration.repo)
+                guard let fsr4URL = release.assets.first(where: { $0.name.hasPrefix("FSR4-Mac-") && $0.name.hasSuffix(".zip") })?.browserDownloadURL else {
+                    throw BottleUtilityError.message("Could not locate FSR4-Mac-*.zip in release \(release.tagName).")
+                }
+
+                await self.log("Downloading & extracting FSR4Mac \(release.tagName) (\(fsr4URL.lastPathComponent))...")
+                let archiveURL = tempRoot.appendingPathComponent("fsr4mac.zip")
+                let extractDir = tempRoot.appendingPathComponent("fsr4mac_extract", isDirectory: true)
+                try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+                try await self.downloadFile(from: fsr4URL, to: archiveURL)
+                try Self.runTool("/usr/bin/ditto", arguments: ["-x", "-k", archiveURL.path, extractDir.path])
+
+                try await FSR4Integration.install(
+                    fromExtractedRoot: extractDir,
+                    versionTag: release.tagName,
+                    cxAppPath: cxPath,
+                    gptkSubdir: gptkSubdir,
+                    bottlesPath: btlPath,
+                    enablePanel: doFsr4Panel,
+                    log: { message in await self.log(message) }
+                )
+                await self.log("FSR4Mac \(FSR4Integration.normalizeReleaseTag(release.tagName)) installed.")
+            }
+
             Self.purgeGStreamerRegistry()
             await self.log("[OK] Bottle Utility patch complete. All components verified.")
+        }
+    }
+
+    func restoreFSR4() {
+        let cxPath = cxAppPath
+        let cxName = selectedCrossOverName
+        let btlPath = bottlesPath
+        let gptkSubdir = Self.appleGptkSubdir(for: cxPath)
+        activeTab = .maintenance
+
+        performBackgroundTask {
+            await self.log("Removing FSR 4 (FSR4Mac) hook from \(cxName) and bottles...")
+            await self.terminateCrossOverProcesses(cxAppPath: cxPath)
+            try await FSR4Integration.restore(
+                cxAppPath: cxPath,
+                gptkSubdir: gptkSubdir,
+                bottlesPath: btlPath,
+                log: { message in await self.log(message) }
+            )
+            Self.purgeD3DCaches()
+            await self.log("[OK] FSR 4 hook removed and original D3DMetal restored.")
         }
     }
 
@@ -714,9 +830,11 @@ final class BottleUtilityViewModel: ObservableObject {
         let enableGM = toggleGameMode
         let enableAVX = enableAVXAndMSync
         let enableCursorLock = toggleFullscreenCursorLock
+        let enableFSR4Panel = toggleFSR4Panel
         let cxPath = cxAppPath
         let cxName = selectedCrossOverName
         let btlPath = bottlesPath
+        let gptkSubdir = Self.appleGptkSubdir(for: cxPath)
 
         performBackgroundTask {
             await self.log("Applying bottle optimizations...")
@@ -755,6 +873,10 @@ final class BottleUtilityViewModel: ObservableObject {
 
                 try Self.updateBottleEnvVar(at: confURL, key: "WINEMSYNC", value: enableAVX ? "1" : nil)
                 try Self.updateBottleEnvVar(at: confURL, key: "ROSETTA_ADVERTISE_AVX", value: enableAVX ? "1" : nil)
+
+                if FSR4Integration.isInstalled(cxAppPath: cxPath, gptkSubdir: gptkSubdir) {
+                    try Self.updateBottleEnvVar(at: confURL, key: "FSR4_PANEL", value: enableFSR4Panel ? "1" : nil)
+                }
 
                 let userRegURL = confURL.deletingLastPathComponent().appendingPathComponent("user.reg")
                 try Self.updateBottleMacDriverCaptureDisplays(at: userRegURL, enabled: enableCursorLock)
@@ -806,12 +928,23 @@ final class BottleUtilityViewModel: ObservableObject {
     func installGPTK(from dmgURL: URL) {
         let cxPath = cxAppPath
         let cxName = selectedCrossOverName
+        let btlPath = bottlesPath
         let backupDir = Self.gptkBackupDir(for: cxPath)
         let gptkSubdir = Self.appleGptkSubdir(for: cxPath)
         activeTab = .maintenance
 
         performBackgroundTask {
             await self.log("Installing D3DMetal from \(dmgURL.lastPathComponent) into \(cxName)...")
+            await self.terminateCrossOverProcesses(cxAppPath: cxPath)
+            if FSR4Integration.isInstalled(cxAppPath: cxPath, gptkSubdir: gptkSubdir) {
+                await self.log("Removing existing FSR 4 hook before replacing D3DMetal (re-enable FSR 4 afterwards if needed)...")
+                try? await FSR4Integration.restore(
+                    cxAppPath: cxPath,
+                    gptkSubdir: gptkSubdir,
+                    bottlesPath: btlPath,
+                    log: { message in await self.log(message) }
+                )
+            }
             let fm = FileManager.default
             let targetGPTK = URL(fileURLWithPath: cxPath)
                 .appendingPathComponent("Contents/SharedSupport/CrossOver/\(gptkSubdir)", isDirectory: true)
@@ -909,12 +1042,18 @@ final class BottleUtilityViewModel: ObservableObject {
     func restoreD3DMetal() {
         let cxPath = cxAppPath
         let cxName = selectedCrossOverName
+        let btlPath = bottlesPath
         let backupDir = Self.gptkBackupDir(for: cxPath)
         let gptkSubdir = Self.appleGptkSubdir(for: cxPath)
         activeTab = .maintenance
 
         performBackgroundTask {
             await self.log("Restoring original stock D3DMetal for \(cxName)...")
+            await self.terminateCrossOverProcesses(cxAppPath: cxPath)
+            if FSR4Integration.isInstalled(cxAppPath: cxPath, gptkSubdir: gptkSubdir) {
+                await self.log("Cleaning up FSR 4 hook configuration...")
+                FSR4Integration.cleanupBeforeGPTKSwap(cxAppPath: cxPath, gptkSubdir: gptkSubdir, bottlesPath: btlPath)
+            }
             let fm = FileManager.default
             let backupURL = URL(fileURLWithPath: backupDir, isDirectory: true)
             let backupExternal = backupURL.appendingPathComponent("external", isDirectory: true)
@@ -1327,6 +1466,7 @@ struct ContentView: View {
     @StateObject private var vm = BottleUtilityViewModel()
     @State private var isConfirmingCachePurge = false
     @State private var isConfirmingD3DMetalRestore = false
+    @State private var isConfirmingFSR4Restore = false
 
     var body: some View {
         NavigationSplitView {
@@ -1340,7 +1480,7 @@ struct ContentView: View {
                 .navigationTitle(vm.activeTab.rawValue)
                 .navigationSubtitle("\(vm.selectedCrossOverName) • v\(vm.status.versionString) • \(vm.status.bottleCount) Bottle\(vm.status.bottleCount == 1 ? "" : "s")")
         }
-        .frame(minWidth: 740, idealWidth: 800, minHeight: 700, idealHeight: 720)
+        .frame(minWidth: 740, idealWidth: 800, minHeight: 740, idealHeight: 760)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if vm.installedCrossOvers.count > 1 {
@@ -1403,6 +1543,18 @@ struct ContentView: View {
         } message: {
             Text("Replaces the custom GPTK runtime in \(vm.selectedCrossOverName) with your backed-up stock D3DMetal and clears D3DMetal shader caches.")
         }
+        .confirmationDialog(
+            "Remove FSR 4 (FSR4Mac)?",
+            isPresented: $isConfirmingFSR4Restore,
+            titleVisibility: .visible
+        ) {
+            Button("Remove FSR 4", role: .destructive) {
+                vm.restoreFSR4()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Restores the original D3DMetal binary in \(vm.selectedCrossOverName) and removes FSR4_* keys from your bottles.")
+        }
         .onAppear {
             vm.refreshStatus()
         }
@@ -1447,6 +1599,18 @@ struct ContentView: View {
                 LabeledContent("winegstreamer.so Link") {
                     statusBadge(text: vm.status.hasRpath ? "Linked" : "Unpatched", ok: vm.status.hasRpath)
                 }
+                LabeledContent("FSR 4 (FSR4Mac)") {
+                    HStack(spacing: 10) {
+                        statusBadge(text: vm.status.fsr4Version, ok: vm.status.isFSR4UpToDate)
+                        if vm.status.hasFSR4 {
+                            Button("Remove", role: .destructive) {
+                                isConfirmingFSR4Restore = true
+                            }
+                            .controlSize(.small)
+                            .disabled(vm.isBusy)
+                        }
+                    }
+                }
             } header: {
                 HStack {
                     Text("\(vm.selectedCrossOverName) Runtime")
@@ -1464,6 +1628,9 @@ struct ContentView: View {
                     .disabled(vm.isBusy)
                 Toggle("Full GStreamer + FFmpeg Runtime", isOn: $vm.updateGStreamer)
                     .disabled(vm.isBusy)
+                Toggle("FSR 4 Support (FSR4Mac)", isOn: $vm.updateFSR4)
+                    .disabled(vm.isBusy || !FSR4Integration.isSupportedMacOS)
+                    .help("Downloads pikandchute/fsr4-native-macos, patches D3DMetal.framework, and enables DLSS-to-FSR4 upscaling in bottles (requires macOS 26+).")
                 Toggle("Enable MSync + Rosetta 2 AVX", isOn: $vm.enableAVXAndMSync)
                     .disabled(vm.isBusy)
 
@@ -1531,6 +1698,9 @@ struct ContentView: View {
                 Toggle("Fullscreen Cursor Lock", isOn: $vm.toggleFullscreenCursorLock)
                     .disabled(vm.isBusy)
                     .help("Sets CaptureDisplaysForFullscreen=Y in existing bottles and new-bottle templates to stop the cursor from flashing in fullscreen games (keeps native Apple cursor; may block Cmd+Tab while fullscreen).")
+                Toggle("FSR 4 Overlay Panel", isOn: $vm.toggleFSR4Panel)
+                    .disabled(vm.isBusy || !vm.status.hasFSR4)
+                    .help("Launches FSR4 Panel.app alongside games to switch FSR 4 models, sharpness, and diagnostics (requires FSR 4 Support installed).")
             }
         }
         .formStyle(.grouped)

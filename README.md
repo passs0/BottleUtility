@@ -25,6 +25,7 @@
 - **In-place patching:** Detects CrossOver and CrossOver Preview and patches the selected bundle directly so existing bottles pick up the updates.
 - **GStreamer + FFmpeg:** Installs [`Sikarugir-App/gstreamer`](https://github.com/Sikarugir-App/gstreamer) and links `winegstreamer.so` to fix broken or frozen UE4/UE5 cutscenes.
 - **DXMT, DXVK & D3DMetal:** Pulls the latest [`3Shain/dxmt`](https://github.com/3Shain/dxmt) and optional [`Gcenx/DXVK-macOS`](https://github.com/Gcenx/DXVK-macOS) releases, and lets you upgrade or restore CrossOver's `D3DMetal.framework` from an Apple Game Porting Toolkit `.dmg`.
+- **FSR 4 (FSR4Mac):** Installs [`pikandchute/fsr4-native-macos`](https://github.com/pikandchute/fsr4-native-macos) into CrossOver's `D3DMetal.framework` and configures bottles so games with DLSS use native FSR 4 on Apple Silicon (macOS 26+), with release tracking and one-click removal.
 - **Optimizations:** Toggles NVIDIA RTX (`0x10DE`) D3DMetal spoofing, Metal Performance HUD (`MTL_HUD_ENABLED=1`), macOS Game Mode, `WINEMSYNC=1`, `ROSETTA_ADVERTISE_AVX=1`, and Fullscreen Cursor Lock (`CaptureDisplaysForFullscreen=Y`) for existing and new bottles.
 - **Cache cleanup:** Inspects and clears D3DMetal shader caches and GStreamer registries.
 
@@ -43,7 +44,7 @@ Game-specific fix scripts live separately in [`Addons/`](Addons/) rather than in
 
 ## Install
 
-Download **`BottleUtility-v2.6.1.dmg`** from [Releases](https://github.com/passs0/BottleUtility/releases/latest) and drag `Bottle Utility.app` to `/Applications`.
+Download **`BottleUtility-v2.7.0.dmg`** from [Releases](https://github.com/passs0/BottleUtility/releases/latest) and drag `Bottle Utility.app` to `/Applications`.
 
 If Gatekeeper blocks the first launch:
 ```zsh
@@ -59,7 +60,7 @@ cp -R "build/Bottle Utility.app" /Applications/
 
 ## Credits
 
-Inspired by [CXPatcher](https://github.com/italomandara/CXPatcher) and [Procyon](https://github.com/italomandara/Procyon) by [@italomandara](https://github.com/italomandara), [3Shain/dxmt](https://github.com/3Shain/dxmt), [Sikarugir-App/gstreamer](https://github.com/Sikarugir-App/gstreamer), and [Gcenx/DXVK-macOS](https://github.com/Gcenx/DXVK-macOS).
+Inspired by [CXPatcher](https://github.com/italomandara/CXPatcher) and [Procyon](https://github.com/italomandara/Procyon) by [@italomandara](https://github.com/italomandara), [fsr4-native-macos](https://github.com/pikandchute/fsr4-native-macos) by [@pikandchute](https://github.com/pikandchute), [3Shain/dxmt](https://github.com/3Shain/dxmt), [Sikarugir-App/gstreamer](https://github.com/Sikarugir-App/gstreamer), and [Gcenx/DXVK-macOS](https://github.com/Gcenx/DXVK-macOS).
 
 Built with [Google Antigravity](https://antigravity.google) — 100% AI-written code and UI, steered and tested by hand.
 

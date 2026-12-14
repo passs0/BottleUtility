@@ -29,9 +29,9 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << 'EOF'
     <key>CFBundleDisplayName</key>
     <string>Bottle Utility</string>
     <key>CFBundleVersion</key>
-    <string>2.6.1</string>
+    <string>2.7.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.6.1</string>
+    <string>2.7.0</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleIconFile</key>
@@ -85,7 +85,7 @@ swiftc -Osize \
     -Xlinker -dead_strip \
     -target arm64-apple-macos13.0 \
     -module-cache-path /tmp/clang-module-cache \
-    Sources/main.swift \
+    Sources/*.swift \
     -o "${APP_BUNDLE}/Contents/MacOS/${EXECUTABLE_NAME}" \
     -framework SwiftUI \
     -framework AppKit
