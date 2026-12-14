@@ -9,6 +9,37 @@ enum FSR4Integration {
     private static let redirectKey = "D3DMETAL_FRAMEWORK_PATH"
     private static let frameworkKey = "FSR4_FRAMEWORK"
 
+    enum FSR4ModelOption: String, CaseIterable, Identifiable {
+        case auto = "auto"
+        case full = "exact-fast"
+        case lite = "int8-lite"
+        case reducedGrid = "lossy2"
+        case liteLossy = "int8-lite-lossy"
+
+        var id: String { rawValue }
+
+        var displayName: String {
+            switch self {
+            case .auto: return "Auto (Panel Default)"
+            case .full: return "Full (4.1.2 Exact)"
+            case .lite: return "Lite (4.1.2 INT8)"
+            case .reducedGrid: return "Reduced Grid (Lossy)"
+            case .liteLossy: return "Lite Lossy"
+            }
+        }
+
+        var envValue: String? {
+            self == .auto ? nil : rawValue
+        }
+
+        static func from(envValue: String?) -> FSR4ModelOption {
+            guard let v = envValue?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else {
+                return .auto
+            }
+            return FSR4ModelOption(rawValue: v) ?? .auto
+        }
+    }
+
     private static let fsr4BottleKeys = [
         "FSR4_ROOT",
         "FSR4_BOTTLE_ASSETS",
@@ -17,6 +48,9 @@ enum FSR4Integration {
         "FSR4_COMPILE",
         "FSR4_HOOK_LOG",
         "FSR4_PANEL",
+        "FSR4_PROFILE",
+        "FSR4_MODEL",
+        "FSR4_FG",
         "FSR4_FRAMEWORK",
         "D3DMETAL_FRAMEWORK_PATH"
     ]
@@ -36,6 +70,53 @@ enum FSR4Integration {
 
     static var versionMarkerURL: URL {
         installRoot.appendingPathComponent(".bottleutility_version")
+    }
+
+    static var anrDirectory: URL {
+        installRoot.appendingPathComponent("ANR", isDirectory: true)
+    }
+
+    static var hasANRRuntime: Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: anrDirectory.appendingPathComponent("manifest.json").path) &&
+               fm.fileExists(atPath: anrDirectory.appendingPathComponent("kernels.metallib").path)
+    }
+
+    static func importANRRuntime(from sourceURL: URL) throws {
+        let fm = FileManager.default
+        let manifestURL = sourceURL.appendingPathComponent("manifest.json")
+        let kernelsURL = sourceURL.appendingPathComponent("kernels.metallib")
+        guard fm.fileExists(atPath: manifestURL.path), fm.fileExists(atPath: kernelsURL.path) else {
+            throw BottleUtilityError.message("Selected folder is not a valid ANR runtime (missing manifest.json or kernels.metallib).")
+        }
+        try fm.createDirectory(at: installRoot, withIntermediateDirectories: true)
+        if fm.fileExists(atPath: anrDirectory.path) {
+            try fm.removeItem(at: anrDirectory)
+        }
+        try fm.copyItem(at: sourceURL, to: anrDirectory)
+    }
+
+    static func currentProfile(in bottlesPath: String) -> FSR4ModelOption {
+        for confURL in BottleUtilityViewModel.bottleConfURLs(in: bottlesPath) {
+            if let text = try? String(contentsOf: confURL, encoding: .utf8) {
+                for option in FSR4ModelOption.allCases where option != .auto {
+                    if text.contains("\"FSR4_PROFILE\" = \"\(option.rawValue)\"") {
+                        return option
+                    }
+                }
+            }
+        }
+        return .auto
+    }
+
+    static func isANREnabled(in bottlesPath: String) -> Bool {
+        for confURL in BottleUtilityViewModel.bottleConfURLs(in: bottlesPath) {
+            if let text = try? String(contentsOf: confURL, encoding: .utf8),
+               text.contains("\"FSR4_FG\" = \"anr\"") {
+                return true
+            }
+        }
+        return false
     }
 
     static var isSupportedMacOS: Bool {
@@ -220,6 +301,8 @@ enum FSR4Integration {
         gptkSubdir: String,
         bottlesPath: String,
         enablePanel: Bool,
+        profile: FSR4ModelOption = .auto,
+        enableANR: Bool = false,
         log: @escaping (String) async -> Void
     ) async throws {
         let fm = FileManager.default
@@ -311,6 +394,12 @@ enum FSR4Integration {
         if enablePanel {
             bottleSettings["FSR4_PANEL"] = "1"
         }
+        if let profileVal = profile.envValue {
+            bottleSettings["FSR4_PROFILE"] = profileVal
+        }
+        if enableANR && hasANRRuntime {
+            bottleSettings["FSR4_FG"] = "anr"
+        }
 
         if redirect {
             await log("Installing FSR4Mac hook in redirect mode (CrossOver 24/25)...")
@@ -340,6 +429,12 @@ enum FSR4Integration {
             }
             if !enablePanel {
                 try BottleUtilityViewModel.updateBottleEnvVar(at: confURL, key: "FSR4_PANEL", value: nil)
+            }
+            if profile == .auto {
+                try BottleUtilityViewModel.updateBottleEnvVar(at: confURL, key: "FSR4_PROFILE", value: nil)
+            }
+            if !(enableANR && hasANRRuntime) {
+                try BottleUtilityViewModel.updateBottleEnvVar(at: confURL, key: "FSR4_FG", value: nil)
             }
         }
         try updateBottlesRegistry(adding: confURLs)

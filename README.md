@@ -15,7 +15,9 @@
 </p>
 
 <p align="center">
-  <img src="assets/preview.png" width="600" alt="Bottle Utility" />
+  <img src="assets/preview.png" width="480" alt="Bottle Utility — Runtime Patcher" />
+  &nbsp;
+  <img src="assets/preview-tweaks.png" width="480" alt="Bottle Utility — Tweaks & FSR 4 Model" />
 </p>
 
 ---
@@ -25,7 +27,7 @@
 - **In-place patching:** Detects CrossOver and CrossOver Preview and patches the selected bundle directly so existing bottles pick up the updates.
 - **GStreamer + FFmpeg:** Installs [`Sikarugir-App/gstreamer`](https://github.com/Sikarugir-App/gstreamer) and links `winegstreamer.so` to fix broken or frozen UE4/UE5 cutscenes.
 - **DXMT, DXVK & D3DMetal:** Pulls the latest [`3Shain/dxmt`](https://github.com/3Shain/dxmt) and optional [`Gcenx/DXVK-macOS`](https://github.com/Gcenx/DXVK-macOS) releases, and lets you upgrade or restore CrossOver's `D3DMetal.framework` from an Apple Game Porting Toolkit `.dmg`.
-- **FSR 4 (FSR4Mac):** Installs [`pikandchute/fsr4-native-macos`](https://github.com/pikandchute/fsr4-native-macos) into CrossOver's `D3DMetal.framework` and configures bottles so games with DLSS use native FSR 4 on Apple Silicon (macOS 26+), with release tracking and one-click removal.
+- **FSR 4 (FSR4Mac) & ANR:** Installs [`pikandchute/fsr4-native-macos`](https://github.com/pikandchute/fsr4-native-macos) into CrossOver's `D3DMetal.framework` and configures bottles so games with DLSS use native FSR 4 on Apple Silicon (macOS 26+), with release tracking, an **FSR 4 Model** picker (`Auto`, `Full`, `Lite`, `Reduced Grid`, `Lite Lossy`), optional local **ANR Frame Generation (2×/3×)** runtime folder import (`manifest.json` + `kernels.metallib`), and one-click removal.
 - **Optimizations:** Toggles NVIDIA RTX (`0x10DE`) D3DMetal spoofing, Metal Performance HUD (`MTL_HUD_ENABLED=1`), macOS Game Mode, `WINEMSYNC=1`, `ROSETTA_ADVERTISE_AVX=1`, and Fullscreen Cursor Lock (`CaptureDisplaysForFullscreen=Y`) for existing and new bottles.
 - **Cache cleanup:** Inspects and clears D3DMetal shader caches and GStreamer registries.
 
