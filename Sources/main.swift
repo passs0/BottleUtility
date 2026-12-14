@@ -29,6 +29,9 @@ struct ComponentStatus {
     var latestFSR4Tag: String? = nil
     var fsr4Version: String = "Not Installed"
     var fsr4PanelEnabled: Bool = false
+    var hasANRRuntime: Bool = false
+    var fsr4Profile: FSR4Integration.FSR4ModelOption = .auto
+    var fsr4ANREnabled: Bool = false
     var bottleCount: Int = 0
 
     var metalHudEnabled: Bool = false
@@ -207,6 +210,8 @@ final class BottleUtilityViewModel: ObservableObject {
     @Published var toggleGameMode = true
     @Published var toggleFullscreenCursorLock = false
     @Published var toggleFSR4Panel = false
+    @Published var fsr4Profile: FSR4Integration.FSR4ModelOption = .auto
+    @Published var toggleFSR4ANR = false
 
     @Published var logs: [String] = []
 
@@ -282,6 +287,8 @@ final class BottleUtilityViewModel: ObservableObject {
                 self.enableAVXAndMSync = immediate.avxAndMsyncEnabled
                 self.toggleFullscreenCursorLock = immediate.fullscreenCursorLockEnabled
                 self.toggleFSR4Panel = immediate.fsr4PanelEnabled
+                self.fsr4Profile = immediate.fsr4Profile
+                self.toggleFSR4ANR = immediate.fsr4ANREnabled
             }
 
             // 2. Fetch latest GitHub releases in the background and refresh update badges
@@ -325,6 +332,8 @@ final class BottleUtilityViewModel: ObservableObject {
                 self.enableAVXAndMSync = next.avxAndMsyncEnabled
                 self.toggleFullscreenCursorLock = next.fullscreenCursorLockEnabled
                 self.toggleFSR4Panel = next.fsr4PanelEnabled
+                self.fsr4Profile = next.fsr4Profile
+                self.toggleFSR4ANR = next.fsr4ANREnabled
             }
         }
     }
@@ -571,6 +580,9 @@ final class BottleUtilityViewModel: ObservableObject {
             let gptkSubdir = appleGptkSubdir(for: cxAppPath)
             next.hasFSR4 = FSR4Integration.isInstalled(cxAppPath: cxAppPath, gptkSubdir: gptkSubdir)
             next.fsr4PanelEnabled = FSR4Integration.isPanelEnabled(in: bottlesPath)
+            next.hasANRRuntime = FSR4Integration.hasANRRuntime
+            next.fsr4Profile = FSR4Integration.currentProfile(in: bottlesPath)
+            next.fsr4ANREnabled = FSR4Integration.isANREnabled(in: bottlesPath)
             if next.hasFSR4 {
                 next.fsr4InstalledTag = FSR4Integration.installedVersionTag()
                 if next.fsr4InstalledTag.isEmpty {
@@ -655,6 +667,8 @@ final class BottleUtilityViewModel: ObservableObject {
         let doDxvk = updateDXVK
         let doFsr4 = updateFSR4
         let doFsr4Panel = toggleFSR4Panel
+        let doFsr4Profile = fsr4Profile
+        let doFsr4ANR = toggleFSR4ANR
         let doPerf = enableAVXAndMSync
         let cxPath = cxAppPath
         let cxName = selectedCrossOverName
@@ -793,6 +807,8 @@ final class BottleUtilityViewModel: ObservableObject {
                     gptkSubdir: gptkSubdir,
                     bottlesPath: btlPath,
                     enablePanel: doFsr4Panel,
+                    profile: doFsr4Profile,
+                    enableANR: doFsr4ANR,
                     log: { message in await self.log(message) }
                 )
                 await self.log("FSR4Mac \(FSR4Integration.normalizeReleaseTag(release.tagName)) installed.")
@@ -831,6 +847,8 @@ final class BottleUtilityViewModel: ObservableObject {
         let enableAVX = enableAVXAndMSync
         let enableCursorLock = toggleFullscreenCursorLock
         let enableFSR4Panel = toggleFSR4Panel
+        let selectedFSR4Profile = fsr4Profile
+        let enableFSR4ANR = toggleFSR4ANR && FSR4Integration.hasANRRuntime
         let cxPath = cxAppPath
         let cxName = selectedCrossOverName
         let btlPath = bottlesPath
@@ -876,6 +894,8 @@ final class BottleUtilityViewModel: ObservableObject {
 
                 if FSR4Integration.isInstalled(cxAppPath: cxPath, gptkSubdir: gptkSubdir) {
                     try Self.updateBottleEnvVar(at: confURL, key: "FSR4_PANEL", value: enableFSR4Panel ? "1" : nil)
+                    try Self.updateBottleEnvVar(at: confURL, key: "FSR4_PROFILE", value: selectedFSR4Profile.envValue)
+                    try Self.updateBottleEnvVar(at: confURL, key: "FSR4_FG", value: enableFSR4ANR ? "anr" : nil)
                 }
 
                 let userRegURL = confURL.deletingLastPathComponent().appendingPathComponent("user.reg")
@@ -1611,6 +1631,28 @@ struct ContentView: View {
                         }
                     }
                 }
+                LabeledContent("ANR Frame Gen") {
+                    HStack(spacing: 10) {
+                        statusBadge(text: vm.status.hasANRRuntime ? "Imported" : "Not Imported", ok: vm.status.hasANRRuntime)
+                        Button("Import Folder…") {
+                            let panel = NSOpenPanel()
+                            panel.canChooseFiles = false
+                            panel.canChooseDirectories = true
+                            panel.allowsMultipleSelection = false
+                            panel.prompt = "Import ANR Runtime"
+                            if panel.runModal() == .OK, let url = panel.url {
+                                do {
+                                    try FSR4Integration.importANRRuntime(from: url)
+                                    vm.refreshStatus()
+                                } catch {
+                                    vm.logs.append("[ERROR] \(error.localizedDescription)")
+                                }
+                            }
+                        }
+                        .controlSize(.small)
+                        .disabled(vm.isBusy || !FSR4Integration.isSupportedMacOS)
+                    }
+                }
             } header: {
                 HStack {
                     Text("\(vm.selectedCrossOverName) Runtime")
@@ -1701,6 +1743,16 @@ struct ContentView: View {
                 Toggle("FSR 4 Overlay Panel", isOn: $vm.toggleFSR4Panel)
                     .disabled(vm.isBusy || !vm.status.hasFSR4)
                     .help("Launches FSR4 Panel.app alongside games to switch FSR 4 models, sharpness, and diagnostics (requires FSR 4 Support installed).")
+                Picker("FSR 4 Model", selection: $vm.fsr4Profile) {
+                    ForEach(FSR4Integration.FSR4ModelOption.allCases) { option in
+                        Text(option.displayName).tag(option)
+                    }
+                }
+                .disabled(vm.isBusy || !vm.status.hasFSR4)
+                .help("Selects FSR4_PROFILE in CrossOver bottles (Full, Lite, or Reduced Grid / Lossy).")
+                Toggle("ANR Frame Generation (2×/3×)", isOn: $vm.toggleFSR4ANR)
+                    .disabled(vm.isBusy || !vm.status.hasFSR4 || !vm.status.hasANRRuntime)
+                    .help("Sets FSR4_FG=anr in bottles when a local ANR runtime folder (manifest.json + kernels.metallib) has been imported.")
             }
         }
         .formStyle(.grouped)
