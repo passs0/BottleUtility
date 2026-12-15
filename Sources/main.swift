@@ -1850,61 +1850,22 @@ struct ContentView: View {
                     statusBadge(text: vm.status.d3dMetalVersion, ok: vm.status.hasD3DMetal)
                 }
                 LabeledContent("DXMT (DirectX 11 to Metal)") {
-                    HStack(spacing: 10) {
-                        statusBadge(text: vm.status.dxmtVersion, ok: vm.status.isDXMTUpToDate)
-                        if vm.status.hasDXMTBackup {
-                            Button("Undo", role: .destructive) { pendingUndo = .dxmt }
-                                .controlSize(.small)
-                                .disabled(vm.isBusy)
-                        }
-                    }
+                    statusBadge(text: vm.status.dxmtVersion, ok: vm.status.isDXMTUpToDate)
                 }
                 LabeledContent("DXVK-macOS (DirectX 10/11)") {
-                    HStack(spacing: 10) {
-                        statusBadge(text: vm.status.dxvkVersion, ok: vm.status.isDXVKUpToDate)
-                        if vm.status.hasDXVKBackup {
-                            Button("Undo", role: .destructive) { pendingUndo = .dxvk }
-                                .controlSize(.small)
-                                .disabled(vm.isBusy)
-                        }
-                    }
+                    statusBadge(text: vm.status.dxvkVersion, ok: vm.status.isDXVKUpToDate)
                 }
                 LabeledContent("GStreamer + FFmpeg") {
-                    HStack(spacing: 10) {
-                        statusBadge(text: vm.status.gstreamerVersion, ok: vm.status.isGStreamerUpToDate)
-                        if vm.status.hasGStreamerBackup {
-                            Button("Undo", role: .destructive) { pendingUndo = .gstreamer }
-                                .controlSize(.small)
-                                .disabled(vm.isBusy)
-                        }
-                    }
+                    statusBadge(text: vm.status.gstreamerVersion, ok: vm.status.isGStreamerUpToDate)
                 }
                 LabeledContent("winegstreamer.so Link") {
                     statusBadge(text: vm.status.hasRpath ? "Linked" : "Unpatched", ok: vm.status.hasRpath)
                 }
                 LabeledContent("FSR 4 (FSR4Mac)") {
-                    HStack(spacing: 10) {
-                        statusBadge(text: vm.status.fsr4Version, ok: vm.status.isFSR4UpToDate)
-                        if vm.status.hasFSR4 {
-                            Button("Undo", role: .destructive) {
-                                pendingUndo = .fsr4
-                            }
-                            .controlSize(.small)
-                            .disabled(vm.isBusy)
-                        }
-                    }
+                    statusBadge(text: vm.status.fsr4Version, ok: vm.status.isFSR4UpToDate)
                 }
                 LabeledContent("ANR Frame Gen") {
-                    HStack(spacing: 10) {
-                        statusBadge(text: vm.status.hasANRRuntime ? "Installed" : "Not Installed", ok: vm.status.hasANRRuntime)
-                        if vm.status.hasANRRuntime {
-                            Button("Undo", role: .destructive) {
-                                pendingUndo = .anr
-                            }
-                            .controlSize(.small)
-                            .disabled(vm.isBusy)
-                        }
-                    }
+                    statusBadge(text: vm.status.hasANRRuntime ? "Installed" : "Not Installed", ok: vm.status.hasANRRuntime)
                 }
             } header: {
                 HStack {
