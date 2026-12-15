@@ -8,6 +8,7 @@ struct ComponentStatus {
     var crossoverExists: Bool = false
     var versionString: String = "Not found"
     var hasGStreamer: Bool = false
+    var hasGStreamerBackup: Bool = false
     var gstreamerInstalledTag: String = ""
     var latestGStreamerTag: String? = nil
     var gstreamerVersion: String = "Stock (Limited)"
@@ -17,10 +18,12 @@ struct ComponentStatus {
     var hasD3DMetalBackup: Bool = false
     var d3dMetalBackupVersion: String = ""
     var hasDXMT: Bool = false
+    var hasDXMTBackup: Bool = false
     var dxmtInstalledTag: String = ""
     var latestDXMTTag: String? = nil
     var dxmtVersion: String = "Missing"
     var hasDXVK: Bool = false
+    var hasDXVKBackup: Bool = false
     var dxvkInstalledTag: String = ""
     var latestDXVKTag: String? = nil
     var dxvkVersion: String = "Missing"
@@ -111,6 +114,10 @@ struct ComponentStatus {
 
     var hasUpdatesAvailable: Bool {
         gstreamerNeedsUpdate || dxmtNeedsUpdate || dxvkNeedsUpdate || fsr4NeedsUpdate
+    }
+
+    var hasAnyUndoablePatch: Bool {
+        hasFSR4 || hasANRRuntime || hasDXMTBackup || hasDXVKBackup || hasGStreamerBackup || hasD3DMetalBackup
     }
 
     var isReady: Bool {
@@ -374,11 +381,22 @@ final class BottleUtilityViewModel: ObservableObject {
     }
 
     nonisolated static func gptkBackupDir(for cxAppPath: String) -> String {
+        componentBackupDir(for: cxAppPath, component: "apple_gptk")
+    }
+
+    nonisolated static func componentBackupDir(for cxAppPath: String, component: String) -> String {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let name = CrossOverInstallation(path: cxAppPath).displayName
         return appSupport
-            .appendingPathComponent("BottleUtility/Backups/\(name)/apple_gptk", isDirectory: true)
+            .appendingPathComponent("BottleUtility/Backups/\(name)/\(component)", isDirectory: true)
             .path
+    }
+
+    nonisolated static func backupDirectoryIfNeeded(from source: URL, to backup: URL) throws {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: source.path), !fm.fileExists(atPath: backup.path) else { return }
+        try fm.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try runTool("/usr/bin/ditto", arguments: [source.path, backup.path])
     }
 
     private nonisolated static let bottlePathRegex = try? NSRegularExpression(
@@ -469,6 +487,7 @@ final class BottleUtilityViewModel: ObservableObject {
             let runtimeBase = "\(cxAppPath)/Contents/SharedSupport/CrossOver/\(runtimeSubdir)"
             let libavPath = "\(runtimeBase)/gstreamer-1.0/libgstlibav.dylib"
             next.hasGStreamer = fm.fileExists(atPath: libavPath)
+            next.hasGStreamerBackup = fm.fileExists(atPath: componentBackupDir(for: cxAppPath, component: "gstreamer"))
             if next.hasGStreamer {
                 let gstMarker = "\(runtimeBase)/GStreamer.framework/.bottleutility_version"
                 let gstPlist = "\(runtimeBase)/GStreamer.framework/Versions/Current/Resources/Info.plist"
@@ -521,6 +540,7 @@ final class BottleUtilityViewModel: ObservableObject {
             let dxmtBase = "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib/dxmt"
             let dxmtPath = "\(dxmtBase)/x86_64-windows/d3d11.dll"
             next.hasDXMT = fm.fileExists(atPath: dxmtPath)
+            next.hasDXMTBackup = fm.fileExists(atPath: componentBackupDir(for: cxAppPath, component: "dxmt"))
             if next.hasDXMT {
                 let dxmtMarker = "\(dxmtBase)/.bottleutility_version"
                 if let markerTag = try? String(contentsOfFile: dxmtMarker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
@@ -548,6 +568,7 @@ final class BottleUtilityViewModel: ObservableObject {
             let dxvkBase = "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib/dxvk"
             let dxvkPath = "\(dxvkBase)/x86_64-windows/d3d11.dll"
             next.hasDXVK = fm.fileExists(atPath: dxvkPath)
+            next.hasDXVKBackup = fm.fileExists(atPath: componentBackupDir(for: cxAppPath, component: "dxvk"))
             if next.hasDXVK {
                 let dxvkMarker = "\(dxvkBase)/.bottleutility_version"
                 if let markerTag = try? String(contentsOfFile: dxvkMarker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
@@ -663,6 +684,7 @@ final class BottleUtilityViewModel: ObservableObject {
     }
 
     func runPatch() {
+        let current = status
         let doGst = updateGStreamer
         let doDxmt = updateDXMT
         let doDxvk = updateDXVK
@@ -688,89 +710,123 @@ final class BottleUtilityViewModel: ObservableObject {
             let tempRoot = fm.temporaryDirectory.appendingPathComponent("BottleUtility-\(UUID().uuidString)", isDirectory: true)
             try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
             defer { try? fm.removeItem(at: tempRoot) }
+            var didModifyBundle = false
 
             if doGst {
-                await self.log("Resolving latest GStreamer build from Sikarugir-App/gstreamer...")
-                let release = try? await self.fetchLatestGitHubRelease(repo: "Sikarugir-App/gstreamer")
-                let tag = release?.tagName ?? "1.28.1"
-                let gstURL = release?.assets.first(where: { $0.name.hasSuffix("-x86_64.tar.xz") })?.browserDownloadURL
-                    ?? URL(string: "https://github.com/Sikarugir-App/gstreamer/releases/download/\(tag)/gstreamer-1.0-\(tag)-x86_64.tar.xz")!
+                if current.isGStreamerUpToDate && current.hasRpath {
+                    await self.log("[Skip] GStreamer + FFmpeg is already up to date (\(current.gstreamerVersion)).")
+                } else {
+                    await self.log("Resolving latest GStreamer build from Sikarugir-App/gstreamer...")
+                    let release = try? await self.fetchLatestGitHubRelease(repo: "Sikarugir-App/gstreamer")
+                    let tag = release?.tagName ?? "1.28.1"
+                    let gstURL = release?.assets.first(where: { $0.name.hasSuffix("-x86_64.tar.xz") })?.browserDownloadURL
+                        ?? URL(string: "https://github.com/Sikarugir-App/gstreamer/releases/download/\(tag)/gstreamer-1.0-\(tag)-x86_64.tar.xz")!
 
-                await self.log("Downloading & extracting GStreamer \(tag) (with FFmpeg/libav) into \(runtimeSubdir)...")
-                let archiveURL = tempRoot.appendingPathComponent("gstreamer.tar.xz")
-                try await self.downloadFile(from: gstURL, to: archiveURL)
-
-                let runtimeDir = sharedSupport.appendingPathComponent(runtimeSubdir, isDirectory: true)
-                try fm.createDirectory(at: runtimeDir, withIntermediateDirectories: true)
-                let frameworkURL = runtimeDir.appendingPathComponent("GStreamer.framework", isDirectory: true)
-                try? fm.removeItem(at: frameworkURL)
-
-                try Self.runTool("/usr/bin/tar", arguments: ["-xJf", archiveURL.path, "-C", runtimeDir.path])
-                try? tag.write(to: frameworkURL.appendingPathComponent(".bottleutility_version"), atomically: true, encoding: .utf8)
-
-                await self.log("Cleaning conflicting stock GStreamer/GLib libraries & linking plugins...")
-                let conflictPrefixes = [
-                    "libgst", "libglib-2.0", "libgobject-2.0", "libgio-2.0",
-                    "libgmodule-2.0", "libgthread-2.0", "libpcre2", "libintl", "libffi"
-                ]
-                if let entries = try? fm.contentsOfDirectory(at: runtimeDir, includingPropertiesForKeys: nil) {
-                    for entry in entries where entry.pathExtension == "dylib" {
-                        let name = entry.lastPathComponent
-                        if conflictPrefixes.contains(where: { name.hasPrefix($0) }) {
-                            try? fm.removeItem(at: entry)
+                    let runtimeDir = sharedSupport.appendingPathComponent(runtimeSubdir, isDirectory: true)
+                    let wineGstURL = sharedSupport.appendingPathComponent("lib/wine/x86_64-unix/winegstreamer.so")
+                    let gstBackupDir = URL(fileURLWithPath: Self.componentBackupDir(for: cxPath, component: "gstreamer"), isDirectory: true)
+                    if !fm.fileExists(atPath: gstBackupDir.path) {
+                        try fm.createDirectory(at: gstBackupDir, withIntermediateDirectories: true)
+                        if fm.fileExists(atPath: wineGstURL.path) {
+                            try Self.runTool("/usr/bin/ditto", arguments: [wineGstURL.path, gstBackupDir.appendingPathComponent("winegstreamer.so").path])
+                        }
+                        let existingFw = runtimeDir.appendingPathComponent("GStreamer.framework")
+                        if fm.fileExists(atPath: existingFw.path) {
+                            try Self.runTool("/usr/bin/ditto", arguments: [existingFw.path, gstBackupDir.appendingPathComponent("GStreamer.framework").path])
                         }
                     }
-                }
-                let pluginsLink = runtimeDir.appendingPathComponent("gstreamer-1.0")
-                try? fm.removeItem(at: pluginsLink)
-                try fm.createSymbolicLink(atPath: pluginsLink.path, withDestinationPath: "GStreamer.framework/Versions/Current/lib/gstreamer-1.0")
 
-                await self.log("Linking winegstreamer.so to GStreamer.framework...")
-                let wineGstPath = sharedSupport.appendingPathComponent("lib/wine/x86_64-unix/winegstreamer.so").path
-                let otoolRes = try Self.runTool("/usr/bin/otool", arguments: ["-l", wineGstPath])
-                if !otoolRes.output.contains("GStreamer.framework/Versions/Current/lib") {
-                    try Self.runTool(
-                        "/usr/bin/install_name_tool",
-                        arguments: ["-add_rpath", "@loader_path/../../../\(runtimeSubdir)/GStreamer.framework/Versions/Current/lib", wineGstPath]
-                    )
-                } else {
-                    await self.log("winegstreamer.so rpath already configured.")
+                    await self.log("Downloading & extracting GStreamer \(tag) (with FFmpeg/libav) into \(runtimeSubdir)...")
+                    let archiveURL = tempRoot.appendingPathComponent("gstreamer.tar.xz")
+                    try await self.downloadFile(from: gstURL, to: archiveURL)
+
+                    try fm.createDirectory(at: runtimeDir, withIntermediateDirectories: true)
+                    let frameworkURL = runtimeDir.appendingPathComponent("GStreamer.framework", isDirectory: true)
+                    try? fm.removeItem(at: frameworkURL)
+
+                    try Self.runTool("/usr/bin/tar", arguments: ["-xJf", archiveURL.path, "-C", runtimeDir.path])
+                    try? tag.write(to: frameworkURL.appendingPathComponent(".bottleutility_version"), atomically: true, encoding: .utf8)
+
+                    await self.log("Cleaning conflicting stock GStreamer/GLib libraries & linking plugins...")
+                    let conflictPrefixes = [
+                        "libgst", "libglib-2.0", "libgobject-2.0", "libgio-2.0",
+                        "libgmodule-2.0", "libgthread-2.0", "libpcre2", "libintl", "libffi"
+                    ]
+                    if let entries = try? fm.contentsOfDirectory(at: runtimeDir, includingPropertiesForKeys: nil) {
+                        for entry in entries where entry.pathExtension == "dylib" {
+                            let name = entry.lastPathComponent
+                            if conflictPrefixes.contains(where: { name.hasPrefix($0) }) {
+                                try? fm.removeItem(at: entry)
+                            }
+                        }
+                    }
+                    let pluginsLink = runtimeDir.appendingPathComponent("gstreamer-1.0")
+                    try? fm.removeItem(at: pluginsLink)
+                    try fm.createSymbolicLink(atPath: pluginsLink.path, withDestinationPath: "GStreamer.framework/Versions/Current/lib/gstreamer-1.0")
+
+                    await self.log("Linking winegstreamer.so to GStreamer.framework...")
+                    let otoolRes = try Self.runTool("/usr/bin/otool", arguments: ["-l", wineGstURL.path])
+                    if !otoolRes.output.contains("GStreamer.framework/Versions/Current/lib") {
+                        try Self.runTool(
+                            "/usr/bin/install_name_tool",
+                            arguments: ["-add_rpath", "@loader_path/../../../\(runtimeSubdir)/GStreamer.framework/Versions/Current/lib", wineGstURL.path]
+                        )
+                    } else {
+                        await self.log("winegstreamer.so rpath already configured.")
+                    }
+                    didModifyBundle = true
                 }
             }
 
             if doDxmt {
-                await self.log("Resolving latest DXMT release from 3Shain/dxmt...")
-                let release = try? await self.fetchLatestGitHubRelease(repo: "3Shain/dxmt")
-                let tag = release?.tagName ?? "v0.81"
-                let dxmtURL = release?.assets.first(where: { $0.name.hasSuffix(".tar.gz") && !$0.name.localizedCaseInsensitiveContains("debug") })?.browserDownloadURL
-                    ?? URL(string: "https://github.com/3Shain/dxmt/releases/download/v0.81/dxmt-v0.81.tar.gz")!
-                await self.log("Downloading & extracting DXMT \(tag) (\(dxmtURL.lastPathComponent))...")
-                let archiveURL = tempRoot.appendingPathComponent("dxmt.tar.gz")
-                let extractDir = tempRoot.appendingPathComponent("dxmt_extract", isDirectory: true)
-                try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
-                try await self.downloadFile(from: dxmtURL, to: archiveURL)
-                try Self.runTool("/usr/bin/tar", arguments: ["-xzf", archiveURL.path, "-C", extractDir.path])
+                if current.isDXMTUpToDate {
+                    await self.log("[Skip] DXMT is already up to date (\(current.dxmtVersion)).")
+                } else {
+                    let dxmtDir = sharedSupport.appendingPathComponent("lib/dxmt", isDirectory: true)
+                    let dxmtBackup = URL(fileURLWithPath: Self.componentBackupDir(for: cxPath, component: "dxmt"), isDirectory: true)
+                    try Self.backupDirectoryIfNeeded(from: dxmtDir, to: dxmtBackup)
 
-                let dxmtDir = sharedSupport.appendingPathComponent("lib/dxmt", isDirectory: true)
-                try Self.installDXMTLibraries(from: extractDir, to: dxmtDir, versionTag: tag)
-                await self.log("DXMT \(tag) installed.")
+                    await self.log("Resolving latest DXMT release from 3Shain/dxmt...")
+                    let release = try? await self.fetchLatestGitHubRelease(repo: "3Shain/dxmt")
+                    let tag = release?.tagName ?? "v0.81"
+                    let dxmtURL = release?.assets.first(where: { $0.name.hasSuffix(".tar.gz") && !$0.name.localizedCaseInsensitiveContains("debug") })?.browserDownloadURL
+                        ?? URL(string: "https://github.com/3Shain/dxmt/releases/download/v0.81/dxmt-v0.81.tar.gz")!
+                    await self.log("Downloading & extracting DXMT \(tag) (\(dxmtURL.lastPathComponent))...")
+                    let archiveURL = tempRoot.appendingPathComponent("dxmt.tar.gz")
+                    let extractDir = tempRoot.appendingPathComponent("dxmt_extract", isDirectory: true)
+                    try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+                    try await self.downloadFile(from: dxmtURL, to: archiveURL)
+                    try Self.runTool("/usr/bin/tar", arguments: ["-xzf", archiveURL.path, "-C", extractDir.path])
+
+                    try Self.installDXMTLibraries(from: extractDir, to: dxmtDir, versionTag: tag)
+                    await self.log("DXMT \(tag) installed.")
+                    didModifyBundle = true
+                }
             }
 
             if doDxvk {
-                await self.log("Checking latest macOS DXVK release from Gcenx/DXVK-macOS...")
-                if let release = try? await self.fetchLatestGitHubRelease(repo: "Gcenx/DXVK-macOS"),
-                   let dxvkURL = release.assets.first(where: { $0.name.hasSuffix(".tar.gz") })?.browserDownloadURL {
-                    await self.log("Downloading & updating DXVK (\(dxvkURL.lastPathComponent))...")
-                    let archiveURL = tempRoot.appendingPathComponent("dxvk.tar.gz")
-                    let extractDir = tempRoot.appendingPathComponent("dxvk_extract", isDirectory: true)
-                    try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
-                    try await self.downloadFile(from: dxvkURL, to: archiveURL)
-                    try Self.runTool("/usr/bin/tar", arguments: ["-xzf", archiveURL.path, "-C", extractDir.path])
-
+                if current.isDXVKUpToDate {
+                    await self.log("[Skip] DXVK is already up to date (\(current.dxvkVersion)).")
+                } else {
                     let dxvkDir = sharedSupport.appendingPathComponent("lib/dxvk", isDirectory: true)
-                    try Self.copyDXVKLibraries(from: extractDir, to: dxvkDir)
-                    try release.tagName.write(to: dxvkDir.appendingPathComponent(".bottleutility_version"), atomically: true, encoding: .utf8)
-                    await self.log("DXVK \(release.tagName) updated.")
+                    let dxvkBackup = URL(fileURLWithPath: Self.componentBackupDir(for: cxPath, component: "dxvk"), isDirectory: true)
+                    try Self.backupDirectoryIfNeeded(from: dxvkDir, to: dxvkBackup)
+
+                    await self.log("Checking latest macOS DXVK release from Gcenx/DXVK-macOS...")
+                    if let release = try? await self.fetchLatestGitHubRelease(repo: "Gcenx/DXVK-macOS"),
+                       let dxvkURL = release.assets.first(where: { $0.name.hasSuffix(".tar.gz") })?.browserDownloadURL {
+                        await self.log("Downloading & updating DXVK (\(dxvkURL.lastPathComponent))...")
+                        let archiveURL = tempRoot.appendingPathComponent("dxvk.tar.gz")
+                        let extractDir = tempRoot.appendingPathComponent("dxvk_extract", isDirectory: true)
+                        try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+                        try await self.downloadFile(from: dxvkURL, to: archiveURL)
+                        try Self.runTool("/usr/bin/tar", arguments: ["-xzf", archiveURL.path, "-C", extractDir.path])
+
+                        try Self.copyDXVKLibraries(from: extractDir, to: dxvkDir)
+                        try release.tagName.write(to: dxvkDir.appendingPathComponent(".bottleutility_version"), atomically: true, encoding: .utf8)
+                        await self.log("DXVK \(release.tagName) updated.")
+                        didModifyBundle = true
+                    }
                 }
             }
 
@@ -782,47 +838,60 @@ final class BottleUtilityViewModel: ObservableObject {
                 }
             }
 
-            await self.log("Clearing quarantine, re-signing \(cxName).app & resetting caches...")
-            try Self.clearQuarantineAndSign(appPath: cxPath)
+            if didModifyBundle {
+                await self.log("Clearing quarantine, re-signing \(cxName).app & resetting caches...")
+                try Self.clearQuarantineAndSign(appPath: cxPath)
+            }
 
             if doFsr4 {
-                guard FSR4Integration.isSupportedMacOS else {
-                    throw BottleUtilityError.message("FSR 4 (FSR4Mac) requires macOS 26 or newer.")
-                }
-                await self.log("Resolving latest FSR4Mac release from \(FSR4Integration.repo)...")
-                let release = try await self.fetchLatestGitHubRelease(repo: FSR4Integration.repo)
-                guard let fsr4URL = release.assets.first(where: { $0.name.hasPrefix("FSR4-Mac-") && $0.name.hasSuffix(".zip") })?.browserDownloadURL else {
-                    throw BottleUtilityError.message("Could not locate FSR4-Mac-*.zip in release \(release.tagName).")
-                }
+                if current.isFSR4UpToDate {
+                    await self.log("[Skip] FSR 4 (FSR4Mac) is already up to date (\(current.fsr4Version)).")
+                } else {
+                    guard FSR4Integration.isSupportedMacOS else {
+                        throw BottleUtilityError.message("FSR 4 (FSR4Mac) requires macOS 26 or newer.")
+                    }
+                    await self.log("Resolving latest FSR4Mac release from \(FSR4Integration.repo)...")
+                    let release = try await self.fetchLatestGitHubRelease(repo: FSR4Integration.repo)
+                    guard let fsr4URL = release.assets.first(where: { $0.name.hasPrefix("FSR4-Mac-") && $0.name.hasSuffix(".zip") })?.browserDownloadURL else {
+                        throw BottleUtilityError.message("Could not locate FSR4-Mac-*.zip in release \(release.tagName).")
+                    }
 
-                await self.log("Downloading & extracting FSR4Mac \(release.tagName) (\(fsr4URL.lastPathComponent))...")
-                let archiveURL = tempRoot.appendingPathComponent("fsr4mac.zip")
-                let extractDir = tempRoot.appendingPathComponent("fsr4mac_extract", isDirectory: true)
-                try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
-                try await self.downloadFile(from: fsr4URL, to: archiveURL)
-                try Self.runTool("/usr/bin/ditto", arguments: ["-x", "-k", archiveURL.path, extractDir.path])
+                    await self.log("Downloading & extracting FSR4Mac \(release.tagName) (\(fsr4URL.lastPathComponent))...")
+                    let archiveURL = tempRoot.appendingPathComponent("fsr4mac.zip")
+                    let extractDir = tempRoot.appendingPathComponent("fsr4mac_extract", isDirectory: true)
+                    try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+                    try await self.downloadFile(from: fsr4URL, to: archiveURL)
+                    try Self.runTool("/usr/bin/ditto", arguments: ["-x", "-k", archiveURL.path, extractDir.path])
 
-                try await FSR4Integration.install(
-                    fromExtractedRoot: extractDir,
-                    versionTag: release.tagName,
-                    cxAppPath: cxPath,
-                    gptkSubdir: gptkSubdir,
-                    bottlesPath: btlPath,
-                    enablePanel: doFsr4Panel,
-                    profile: doFsr4Profile,
-                    enableANR: doFsr4ANR,
-                    log: { message in await self.log(message) }
-                )
-                await self.log("FSR4Mac \(FSR4Integration.normalizeReleaseTag(release.tagName)) installed.")
+                    try await FSR4Integration.install(
+                        fromExtractedRoot: extractDir,
+                        versionTag: release.tagName,
+                        cxAppPath: cxPath,
+                        gptkSubdir: gptkSubdir,
+                        bottlesPath: btlPath,
+                        enablePanel: doFsr4Panel,
+                        profile: doFsr4Profile,
+                        enableANR: doFsr4ANR,
+                        log: { message in await self.log(message) }
+                    )
+                    await self.log("FSR4Mac \(FSR4Integration.normalizeReleaseTag(release.tagName)) installed.")
+                    didModifyBundle = true
+                }
             }
 
             if doAnr {
-                try await FSR4Integration.installANRRuntime { message in
-                    await self.log(message)
+                if current.hasANRRuntime {
+                    await self.log("[Skip] ANR Frame Gen is already installed.")
+                } else {
+                    try await FSR4Integration.installANRRuntime { message in
+                        await self.log(message)
+                    }
                 }
             }
 
-            Self.purgeGStreamerRegistry()
+            if didModifyBundle {
+                Self.purgeGStreamerRegistry()
+            }
             await self.log("[OK] Bottle Utility patch complete. All components verified.")
         }
     }
@@ -846,6 +915,137 @@ final class BottleUtilityViewModel: ObservableObject {
             Self.purgeD3DCaches()
             await self.log("[OK] FSR 4 hook removed and original D3DMetal restored.")
         }
+    }
+
+    func removeANR() {
+        let btlPath = bottlesPath
+        activeTab = .maintenance
+        performBackgroundTask {
+            await self.log("Removing ANR Frame Generation runtime...")
+            try FSR4Integration.removeANRRuntime(bottlesPath: btlPath)
+            await self.log("[OK] ANR Frame Generation removed.")
+        }
+    }
+
+    func restoreDXMT() {
+        let cxPath = cxAppPath
+        let cxName = selectedCrossOverName
+        activeTab = .maintenance
+        performBackgroundTask {
+            try await self.restoreBackedUpComponent(name: "DXMT", key: "dxmt", targetRelPath: "lib/dxmt", cxPath: cxPath, cxName: cxName)
+        }
+    }
+
+    func restoreDXVK() {
+        let cxPath = cxAppPath
+        let cxName = selectedCrossOverName
+        activeTab = .maintenance
+        performBackgroundTask {
+            try await self.restoreBackedUpComponent(name: "DXVK", key: "dxvk", targetRelPath: "lib/dxvk", cxPath: cxPath, cxName: cxName)
+        }
+    }
+
+    func restoreGStreamer() {
+        let cxPath = cxAppPath
+        let cxName = selectedCrossOverName
+        let runtimeSubdir = Self.runtimeLibSubdir(for: cxPath)
+        activeTab = .maintenance
+        performBackgroundTask {
+            await self.terminateCrossOverProcesses(cxAppPath: cxPath)
+            try await self.restoreBackedUpGStreamer(cxPath: cxPath, cxName: cxName, runtimeSubdir: runtimeSubdir)
+            try Self.clearQuarantineAndSign(appPath: cxPath)
+            Self.purgeGStreamerRegistry()
+            await self.log("[OK] Restored stock GStreamer in \(cxName).")
+        }
+    }
+
+    func undoAllPatches() {
+        let cxPath = cxAppPath
+        let cxName = selectedCrossOverName
+        let btlPath = bottlesPath
+        let gptkSubdir = Self.appleGptkSubdir(for: cxPath)
+        let runtimeSubdir = Self.runtimeLibSubdir(for: cxPath)
+        activeTab = .maintenance
+
+        performBackgroundTask {
+            await self.log("Undoing all Bottle Utility patches on \(cxName)...")
+            await self.terminateCrossOverProcesses(cxAppPath: cxPath)
+            let fm = FileManager.default
+
+            if FSR4Integration.isInstalled(cxAppPath: cxPath, gptkSubdir: gptkSubdir) {
+                try await FSR4Integration.restore(cxAppPath: cxPath, gptkSubdir: gptkSubdir, bottlesPath: btlPath, log: { await self.log($0) })
+            }
+            if FSR4Integration.hasANRRuntime {
+                try FSR4Integration.removeANRRuntime(bottlesPath: btlPath)
+                await self.log("Removed ANR Frame Generation runtime.")
+            }
+            if fm.fileExists(atPath: Self.componentBackupDir(for: cxPath, component: "dxmt")) {
+                try await self.restoreBackedUpComponent(name: "DXMT", key: "dxmt", targetRelPath: "lib/dxmt", cxPath: cxPath, cxName: cxName, sign: false)
+            }
+            if fm.fileExists(atPath: Self.componentBackupDir(for: cxPath, component: "dxvk")) {
+                try await self.restoreBackedUpComponent(name: "DXVK", key: "dxvk", targetRelPath: "lib/dxvk", cxPath: cxPath, cxName: cxName, sign: false)
+            }
+            if fm.fileExists(atPath: Self.componentBackupDir(for: cxPath, component: "gstreamer")) {
+                try await self.restoreBackedUpGStreamer(cxPath: cxPath, cxName: cxName, runtimeSubdir: runtimeSubdir)
+            }
+            try Self.clearQuarantineAndSign(appPath: cxPath)
+            Self.purgeGStreamerRegistry()
+            Self.purgeD3DCaches()
+            await self.log("[OK] All Bottle Utility patches undone on \(cxName).")
+        }
+    }
+
+    private nonisolated func restoreBackedUpComponent(
+        name: String,
+        key: String,
+        targetRelPath: String,
+        cxPath: String,
+        cxName: String,
+        sign: Bool = true
+    ) async throws {
+        let fm = FileManager.default
+        let backupURL = URL(fileURLWithPath: Self.componentBackupDir(for: cxPath, component: key), isDirectory: true)
+        guard fm.fileExists(atPath: backupURL.path) else {
+            throw BottleUtilityError.message("No \(name) backup found for \(cxName).")
+        }
+        if sign {
+            await self.terminateCrossOverProcesses(cxAppPath: cxPath)
+        }
+        let targetURL = URL(fileURLWithPath: cxPath)
+            .appendingPathComponent("Contents/SharedSupport/CrossOver/\(targetRelPath)", isDirectory: true)
+        await self.log("Restoring stock \(name) in \(cxName)...")
+        try? fm.removeItem(at: targetURL)
+        try Self.runTool("/usr/bin/ditto", arguments: [backupURL.path, targetURL.path])
+        try? fm.removeItem(at: backupURL)
+        if sign {
+            try Self.clearQuarantineAndSign(appPath: cxPath)
+            await self.log("[OK] Restored stock \(name) in \(cxName).")
+        }
+    }
+
+    private nonisolated func restoreBackedUpGStreamer(cxPath: String, cxName: String, runtimeSubdir: String) async throws {
+        let fm = FileManager.default
+        let backupURL = URL(fileURLWithPath: Self.componentBackupDir(for: cxPath, component: "gstreamer"), isDirectory: true)
+        guard fm.fileExists(atPath: backupURL.path) else {
+            throw BottleUtilityError.message("No GStreamer backup found for \(cxName).")
+        }
+        await self.log("Restoring stock GStreamer in \(cxName)...")
+        let sharedSupport = URL(fileURLWithPath: cxPath).appendingPathComponent("Contents/SharedSupport/CrossOver", isDirectory: true)
+        let runtimeDir = sharedSupport.appendingPathComponent(runtimeSubdir, isDirectory: true)
+        let fwURL = runtimeDir.appendingPathComponent("GStreamer.framework", isDirectory: true)
+        try? fm.removeItem(at: fwURL)
+        try? fm.removeItem(at: runtimeDir.appendingPathComponent("gstreamer-1.0"))
+        let backedFw = backupURL.appendingPathComponent("GStreamer.framework")
+        if fm.fileExists(atPath: backedFw.path) {
+            try Self.runTool("/usr/bin/ditto", arguments: [backedFw.path, fwURL.path])
+        }
+        let backedSo = backupURL.appendingPathComponent("winegstreamer.so")
+        let targetSo = sharedSupport.appendingPathComponent("lib/wine/x86_64-unix/winegstreamer.so")
+        if fm.fileExists(atPath: backedSo.path) {
+            try? fm.removeItem(at: targetSo)
+            try Self.runTool("/usr/bin/ditto", arguments: [backedSo.path, targetSo.path])
+        }
+        try? fm.removeItem(at: backupURL)
     }
 
     func applyOptimizations() {
@@ -1495,6 +1695,7 @@ struct ContentView: View {
     @State private var isConfirmingCachePurge = false
     @State private var isConfirmingD3DMetalRestore = false
     @State private var isConfirmingFSR4Restore = false
+    @State private var isConfirmingUndoAll = false
 
     var body: some View {
         NavigationSplitView {
@@ -1583,6 +1784,18 @@ struct ContentView: View {
         } message: {
             Text("Restores the original D3DMetal binary in \(vm.selectedCrossOverName) and removes FSR4_* keys from your bottles.")
         }
+        .confirmationDialog(
+            "Undo All Bottle Utility Patches?",
+            isPresented: $isConfirmingUndoAll,
+            titleVisibility: .visible
+        ) {
+            Button("Undo All Patches", role: .destructive) {
+                vm.undoAllPatches()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Restores backed-up stock DXMT, DXVK, GStreamer, and D3DMetal in \(vm.selectedCrossOverName), and removes FSR 4 / ANR runtimes.")
+        }
         .onAppear {
             vm.refreshStatus()
         }
@@ -1616,13 +1829,34 @@ struct ContentView: View {
                     statusBadge(text: vm.status.d3dMetalVersion, ok: vm.status.hasD3DMetal)
                 }
                 LabeledContent("DXMT (DirectX 11 to Metal)") {
-                    statusBadge(text: vm.status.dxmtVersion, ok: vm.status.isDXMTUpToDate)
+                    HStack(spacing: 10) {
+                        statusBadge(text: vm.status.dxmtVersion, ok: vm.status.isDXMTUpToDate)
+                        if vm.status.hasDXMTBackup {
+                            Button("Restore", role: .destructive) { vm.restoreDXMT() }
+                                .controlSize(.small)
+                                .disabled(vm.isBusy)
+                        }
+                    }
                 }
                 LabeledContent("DXVK-macOS (DirectX 10/11)") {
-                    statusBadge(text: vm.status.dxvkVersion, ok: vm.status.isDXVKUpToDate)
+                    HStack(spacing: 10) {
+                        statusBadge(text: vm.status.dxvkVersion, ok: vm.status.isDXVKUpToDate)
+                        if vm.status.hasDXVKBackup {
+                            Button("Restore", role: .destructive) { vm.restoreDXVK() }
+                                .controlSize(.small)
+                                .disabled(vm.isBusy)
+                        }
+                    }
                 }
                 LabeledContent("GStreamer + FFmpeg") {
-                    statusBadge(text: vm.status.gstreamerVersion, ok: vm.status.isGStreamerUpToDate)
+                    HStack(spacing: 10) {
+                        statusBadge(text: vm.status.gstreamerVersion, ok: vm.status.isGStreamerUpToDate)
+                        if vm.status.hasGStreamerBackup {
+                            Button("Restore", role: .destructive) { vm.restoreGStreamer() }
+                                .controlSize(.small)
+                                .disabled(vm.isBusy)
+                        }
+                    }
                 }
                 LabeledContent("winegstreamer.so Link") {
                     statusBadge(text: vm.status.hasRpath ? "Linked" : "Unpatched", ok: vm.status.hasRpath)
@@ -1640,7 +1874,16 @@ struct ContentView: View {
                     }
                 }
                 LabeledContent("ANR Frame Gen") {
-                    statusBadge(text: vm.status.hasANRRuntime ? "Installed" : "Not Installed", ok: vm.status.hasANRRuntime)
+                    HStack(spacing: 10) {
+                        statusBadge(text: vm.status.hasANRRuntime ? "Installed" : "Not Installed", ok: vm.status.hasANRRuntime)
+                        if vm.status.hasANRRuntime {
+                            Button("Remove", role: .destructive) {
+                                vm.removeANR()
+                            }
+                            .controlSize(.small)
+                            .disabled(vm.isBusy)
+                        }
+                    }
                 }
             } header: {
                 HStack {
@@ -1669,13 +1912,19 @@ struct ContentView: View {
                     .disabled(vm.isBusy)
 
                 HStack {
+                    if vm.status.hasAnyUndoablePatch {
+                        Button("Undo All Patches…", role: .destructive) {
+                            isConfirmingUndoAll = true
+                        }
+                        .disabled(vm.isBusy || !vm.status.crossoverExists)
+                    }
                     Spacer()
                     Button(action: { vm.runPatch() }) {
                         HStack(spacing: 6) {
                             if vm.isBusy {
                                 ProgressView().controlSize(.small)
                             }
-                            Text(vm.isBusy ? "Patching…" : (vm.status.isReady ? "Re-Apply Patches" : "Patch \(vm.selectedCrossOverName)"))
+                            Text(vm.isBusy ? "Patching…" : (vm.status.isReady ? (vm.status.hasUpdatesAvailable ? "Apply Updates" : "Re-Apply Patches") : "Patch \(vm.selectedCrossOverName)"))
                         }
                         .padding(.horizontal, 8)
                     }

@@ -24,7 +24,7 @@
 
 ## What it does
 
-- **In-place patching:** Detects CrossOver and CrossOver Preview and patches the selected bundle directly so existing bottles pick up the updates.
+- **In-place patching & one-click undo:** Detects CrossOver and CrossOver Preview, skips components that are already up to date, backs up stock GStreamer, DXMT, DXVK, and D3DMetal before patching, and provides per-component **Restore/Remove** buttons plus **Undo All Patches…** to revert cleanly.
 - **GStreamer + FFmpeg:** Installs [`Sikarugir-App/gstreamer`](https://github.com/Sikarugir-App/gstreamer) and links `winegstreamer.so` to fix broken or frozen UE4/UE5 cutscenes.
 - **DXMT, DXVK & D3DMetal:** Pulls the latest [`3Shain/dxmt`](https://github.com/3Shain/dxmt) and optional [`Gcenx/DXVK-macOS`](https://github.com/Gcenx/DXVK-macOS) releases, and lets you upgrade or restore CrossOver's `D3DMetal.framework` from an Apple Game Porting Toolkit `.dmg`.
 - **FSR 4 (FSR4Mac) & ANR:** Installs [`pikandchute/fsr4-native-macos`](https://github.com/pikandchute/fsr4-native-macos) into CrossOver's `D3DMetal.framework` and configures bottles so games with DLSS use native FSR 4 on Apple Silicon (macOS 26+), with release tracking, an **FSR 4 Model** picker (`Auto`, `Full`, `Lite`, `Reduced Grid`, `Lite Lossy`), one-toggle **ANR Frame Generation (2×/3×)** runtime installation, and one-click removal.

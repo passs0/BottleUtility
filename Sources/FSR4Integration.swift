@@ -174,6 +174,16 @@ enum FSR4Integration {
         await log("[OK] ANR Frame Generation runtime installed to \(anrDirectory.path).")
     }
 
+    static func removeANRRuntime(bottlesPath: String) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: anrDirectory.path) {
+            try fm.removeItem(at: anrDirectory)
+        }
+        for confURL in BottleUtilityViewModel.bottleConfURLs(in: bottlesPath) {
+            try BottleUtilityViewModel.updateBottleEnvVar(at: confURL, key: "FSR4_FG", value: nil)
+        }
+    }
+
     static func currentProfile(in bottlesPath: String) -> FSR4ModelOption {
         for confURL in BottleUtilityViewModel.bottleConfURLs(in: bottlesPath) {
             if let text = try? String(contentsOf: confURL, encoding: .utf8) {
