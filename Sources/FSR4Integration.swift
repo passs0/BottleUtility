@@ -109,18 +109,33 @@ enum FSR4Integration {
             }
             return nil
         }
-        guard findBinary("spirv-cross") != nil, findBinary("zstd") != nil else {
-            throw BottleUtilityError.message("ANR build requires Homebrew 'spirv-cross' and 'zstd' (run: brew install spirv-cross zstd).")
+        var missingFormulae: [String] = []
+        if findBinary("spirv-cross") == nil { missingFormulae.append("spirv-cross") }
+        if findBinary("zstd") == nil { missingFormulae.append("zstd") }
+        if !missingFormulae.isEmpty {
+            guard let brewPath = findBinary("brew") else {
+                throw BottleUtilityError.message("ANR build requires Homebrew (\(missingFormulae.joined(separator: ", "))) — install Homebrew first.")
+            }
+            await log("Installing ANR dependencies via Homebrew (\(missingFormulae.joined(separator: ", ")))...")
+            try BottleUtilityViewModel.runTool(brewPath, arguments: ["install"] + missingFormulae)
         }
-        let metalCheck = Process()
-        metalCheck.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        metalCheck.arguments = ["--find", "metal"]
-        metalCheck.standardOutput = Pipe()
-        metalCheck.standardError = Pipe()
-        try metalCheck.run()
-        metalCheck.waitUntilExit()
-        guard metalCheck.terminationStatus == 0 else {
-            throw BottleUtilityError.message("Xcode Metal Toolchain is missing (run: xcodebuild -downloadComponent MetalToolchain).")
+
+        func hasMetalToolchain() -> Bool {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+            p.arguments = ["--find", "metal"]
+            p.standardOutput = Pipe()
+            p.standardError = Pipe()
+            try? p.run()
+            p.waitUntilExit()
+            return p.terminationStatus == 0
+        }
+        if !hasMetalToolchain() {
+            await log("Downloading Xcode Metal Toolchain...")
+            _ = try? BottleUtilityViewModel.runTool("/usr/bin/xcodebuild", arguments: ["-downloadComponent", "MetalToolchain"])
+            guard hasMetalToolchain() else {
+                throw BottleUtilityError.message("Xcode Metal Toolchain is missing (install Xcode 26+ Metal Toolchain).")
+            }
         }
 
         let stage = fm.temporaryDirectory.appendingPathComponent("BottleUtility-ANR-\(UUID().uuidString)", isDirectory: true)
