@@ -109,17 +109,6 @@ enum FSR4Integration {
             }
             return nil
         }
-        var missingFormulae: [String] = []
-        if findBinary("spirv-cross") == nil { missingFormulae.append("spirv-cross") }
-        if findBinary("zstd") == nil { missingFormulae.append("zstd") }
-        if !missingFormulae.isEmpty {
-            guard let brewPath = findBinary("brew") else {
-                throw BottleUtilityError.message("ANR build requires Homebrew (\(missingFormulae.joined(separator: ", "))) — install Homebrew first.")
-            }
-            await log("Installing ANR dependencies via Homebrew (\(missingFormulae.joined(separator: ", ")))...")
-            try BottleUtilityViewModel.runTool(brewPath, arguments: ["install"] + missingFormulae)
-        }
-
         func hasMetalToolchain() -> Bool {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
@@ -130,17 +119,29 @@ enum FSR4Integration {
             p.waitUntilExit()
             return p.terminationStatus == 0
         }
-        if !hasMetalToolchain() {
-            await log("Downloading Xcode Metal Toolchain...")
-            _ = try? BottleUtilityViewModel.runTool("/usr/bin/xcodebuild", arguments: ["-downloadComponent", "MetalToolchain"])
-            guard hasMetalToolchain() else {
-                throw BottleUtilityError.message("Xcode Metal Toolchain is missing (install Xcode 26+ Metal Toolchain).")
-            }
-        }
 
         let stage = fm.temporaryDirectory.appendingPathComponent("BottleUtility-ANR-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: stage, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: stage) }
+
+        if !hasMetalToolchain() {
+            guard let ghPath = findBinary("gh") else {
+                throw BottleUtilityError.message("No local Xcode Metal Toolchain found. Install GitHub CLI ('brew install gh' + 'gh auth login') so Bottle Utility can fetch your private Actions ANR build.")
+            }
+            try await installANRFromGitHubActions(ghPath: ghPath, stage: stage, log: log)
+            return
+        }
+
+        var missingFormulae: [String] = []
+        if findBinary("spirv-cross") == nil { missingFormulae.append("spirv-cross") }
+        if findBinary("zstd") == nil { missingFormulae.append("zstd") }
+        if !missingFormulae.isEmpty {
+            guard let brewPath = findBinary("brew") else {
+                throw BottleUtilityError.message("ANR build requires Homebrew (\(missingFormulae.joined(separator: ", "))) — install Homebrew first.")
+            }
+            await log("Installing ANR dependencies via Homebrew (\(missingFormulae.joined(separator: ", ")))...")
+            try BottleUtilityViewModel.runTool(brewPath, arguments: ["install"] + missingFormulae)
+        }
 
         let addonURL = URL(string: "https://github.com/apex-compute/ANR/releases/download/FG-V.B20/anr-fg-V.B20-addon.zip")!
         let fsr4RepoURL = URL(string: "https://github.com/pikandchute/fsr4-native-macos/archive/refs/heads/main.tar.gz")!
@@ -186,6 +187,50 @@ enum FSR4Integration {
         }
 
         try importANRRuntime(from: outDir)
+        await log("[OK] ANR Frame Generation runtime installed to \(anrDirectory.path).")
+    }
+
+    private static func installANRFromGitHubActions(
+        ghPath: String,
+        stage: URL,
+        log: @escaping (String) async -> Void
+    ) async throws {
+        let appRepo = "passs0/BottleUtility"
+        await log("No local Xcode Metal Toolchain — checking private GitHub Actions ANR artifact...")
+
+        func latestSuccessfulRunID() -> String? {
+            guard let res = try? BottleUtilityViewModel.runTool(
+                ghPath,
+                arguments: ["run", "list", "--repo", appRepo, "--workflow", "build-anr.yml", "--status", "success", "--limit", "1", "--json", "databaseId", "--jq", ".[0].databaseId"]
+            ) else { return nil }
+            let id = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            return id.isEmpty || id == "null" ? nil : id
+        }
+
+        var runID = latestSuccessfulRunID()
+        if runID == nil {
+            await log("Triggering build-anr.yml on GitHub Actions (takes ~1-2 min)...")
+            _ = try BottleUtilityViewModel.runTool(ghPath, arguments: ["workflow", "run", "build-anr.yml", "--repo", appRepo])
+            for _ in 0..<40 {
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+                if let id = latestSuccessfulRunID() {
+                    runID = id
+                    break
+                }
+            }
+        }
+        guard let finalRunID = runID else {
+            throw BottleUtilityError.message("GitHub Actions ANR build did not complete in time. Check 'gh run list --repo \(appRepo) --workflow build-anr.yml'.")
+        }
+
+        await log("Downloading ANR runtime artifact (run \(finalRunID))...")
+        let dlDir = stage.appendingPathComponent("anr-artifact", isDirectory: true)
+        try FileManager.default.createDirectory(at: dlDir, withIntermediateDirectories: true)
+        _ = try BottleUtilityViewModel.runTool(
+            ghPath,
+            arguments: ["run", "download", finalRunID, "--repo", appRepo, "-n", "anr-runtime-v20", "-D", dlDir.path]
+        )
+        try importANRRuntime(from: dlDir)
         await log("[OK] ANR Frame Generation runtime installed to \(anrDirectory.path).")
     }
 

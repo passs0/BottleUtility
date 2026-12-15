@@ -1,0 +1,47 @@
+name: Build ANR Runtime
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-anr:
+    name: Build ANR FG-V.B20 Metal Runtime
+    runs-on: macos-latest
+
+    steps:
+      - name: Select Xcode with Metal Toolchain
+        run: |
+          for xcode_path in \
+            "/Applications/Xcode_26.6.app" \
+            "/Applications/Xcode.app"; do
+            if [ -d "$xcode_path" ]; then
+              echo "Selecting $xcode_path"
+              sudo xcode-select -s "$xcode_path"
+              break
+            fi
+          done
+          xcrun --find metal
+          xcrun --find metallib
+
+      - name: Install build tools
+        run: brew install spirv-cross zstd
+
+      - name: Download ANR addon and FSR4Mac builder
+        run: |
+          curl -fsSL "https://github.com/apex-compute/ANR/releases/download/FG-V.B20/anr-fg-V.B20-addon.zip" -o anr-addon.zip
+          curl -fsSL "https://github.com/pikandchute/fsr4-native-macos/archive/refs/heads/main.tar.gz" -o fsr4.tar.gz
+          mkdir -p fsr4-src
+          tar -xzf fsr4.tar.gz --strip-components=1 -C fsr4-src
+
+      - name: Compile ANR Metal runtime
+        run: |
+          python3 fsr4-src/tools/anr/prepare.py --addon "$PWD/anr-addon.zip" --output "$PWD/anr_runtime_v20"
+          ls -la "$PWD/anr_runtime_v20"
+
+      - name: Upload ANR runtime artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: anr-runtime-v20
+          path: anr_runtime_v20
+          retention-days: 90
+          if-no-files-found: error
