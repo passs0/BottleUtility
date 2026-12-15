@@ -96,6 +96,84 @@ enum FSR4Integration {
         try fm.copyItem(at: sourceURL, to: anrDirectory)
     }
 
+    static func installANRRuntime(log: @escaping (String) async -> Void) async throws {
+        guard isSupportedMacOS else {
+            throw BottleUtilityError.message("ANR Frame Generation requires macOS 26 or newer.")
+        }
+        let fm = FileManager.default
+        let toolSearchPaths = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        func findBinary(_ name: String) -> String? {
+            for dir in toolSearchPaths {
+                let candidate = "\(dir)/\(name)"
+                if fm.isExecutableFile(atPath: candidate) { return candidate }
+            }
+            return nil
+        }
+        guard findBinary("spirv-cross") != nil, findBinary("zstd") != nil else {
+            throw BottleUtilityError.message("ANR build requires Homebrew 'spirv-cross' and 'zstd' (run: brew install spirv-cross zstd).")
+        }
+        let metalCheck = Process()
+        metalCheck.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        metalCheck.arguments = ["--find", "metal"]
+        metalCheck.standardOutput = Pipe()
+        metalCheck.standardError = Pipe()
+        try metalCheck.run()
+        metalCheck.waitUntilExit()
+        guard metalCheck.terminationStatus == 0 else {
+            throw BottleUtilityError.message("Xcode Metal Toolchain is missing (run: xcodebuild -downloadComponent MetalToolchain).")
+        }
+
+        let stage = fm.temporaryDirectory.appendingPathComponent("BottleUtility-ANR-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: stage) }
+
+        let addonURL = URL(string: "https://github.com/apex-compute/ANR/releases/download/FG-V.B20/anr-fg-V.B20-addon.zip")!
+        let fsr4RepoURL = URL(string: "https://github.com/pikandchute/fsr4-native-macos/archive/refs/heads/main.tar.gz")!
+
+        await log("Downloading ANR FG-V.B20 addon...")
+        let (addonTmp, addonResp) = try await URLSession.shared.download(from: addonURL)
+        guard (addonResp as? HTTPURLResponse)?.statusCode == 200 else {
+            throw BottleUtilityError.message("Failed to download ANR FG-V.B20 addon.")
+        }
+        let addonZip = stage.appendingPathComponent("anr-fg-V.B20-addon.zip")
+        try fm.moveItem(at: addonTmp, to: addonZip)
+
+        await log("Downloading FSR4Mac ANR shader builder...")
+        let (repoTmp, repoResp) = try await URLSession.shared.download(from: fsr4RepoURL)
+        guard (repoResp as? HTTPURLResponse)?.statusCode == 200 else {
+            throw BottleUtilityError.message("Failed to download FSR4Mac ANR builder.")
+        }
+        let repoTar = stage.appendingPathComponent("fsr4.tar.gz")
+        try fm.moveItem(at: repoTmp, to: repoTar)
+
+        let repoDir = stage.appendingPathComponent("fsr4-src", isDirectory: true)
+        try fm.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        try BottleUtilityViewModel.runTool("/usr/bin/tar", arguments: ["-xzf", repoTar.path, "--strip-components=1", "-C", repoDir.path])
+
+        let outDir = stage.appendingPathComponent("anr_runtime_v20", isDirectory: true)
+        await log("Compiling ANR Metal kernels (this may take ~30s)...")
+        let prepareScript = repoDir.appendingPathComponent("tools/anr/prepare.py")
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = [prepareScript.path, "--addon", addonZip.path, "--output", outDir.path]
+        proc.currentDirectoryURL = repoDir
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = (toolSearchPaths + [env["PATH"] ?? ""]).joined(separator: ":")
+        proc.environment = env
+        let errPipe = Pipe()
+        proc.standardError = errPipe
+        proc.standardOutput = Pipe()
+        try proc.run()
+        proc.waitUntilExit()
+        if proc.terminationStatus != 0 {
+            let msg = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "ANR build failed."
+            throw BottleUtilityError.message(msg.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+
+        try importANRRuntime(from: outDir)
+        await log("[OK] ANR Frame Generation runtime installed to \(anrDirectory.path).")
+    }
+
     static func currentProfile(in bottlesPath: String) -> FSR4ModelOption {
         for confURL in BottleUtilityViewModel.bottleConfURLs(in: bottlesPath) {
             if let text = try? String(contentsOf: confURL, encoding: .utf8) {

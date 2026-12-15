@@ -202,6 +202,7 @@ final class BottleUtilityViewModel: ObservableObject {
     @Published var updateDXMT = true
     @Published var updateDXVK = true
     @Published var updateFSR4 = false
+    @Published var updateANR = false
     @Published var enableAVXAndMSync = true
 
     // Optimization options
@@ -666,6 +667,7 @@ final class BottleUtilityViewModel: ObservableObject {
         let doDxmt = updateDXMT
         let doDxvk = updateDXVK
         let doFsr4 = updateFSR4
+        let doAnr = updateANR
         let doFsr4Panel = toggleFSR4Panel
         let doFsr4Profile = fsr4Profile
         let doFsr4ANR = toggleFSR4ANR
@@ -812,6 +814,12 @@ final class BottleUtilityViewModel: ObservableObject {
                     log: { message in await self.log(message) }
                 )
                 await self.log("FSR4Mac \(FSR4Integration.normalizeReleaseTag(release.tagName)) installed.")
+            }
+
+            if doAnr {
+                try await FSR4Integration.installANRRuntime { message in
+                    await self.log(message)
+                }
             }
 
             Self.purgeGStreamerRegistry()
@@ -1632,26 +1640,7 @@ struct ContentView: View {
                     }
                 }
                 LabeledContent("ANR Frame Gen") {
-                    HStack(spacing: 10) {
-                        statusBadge(text: vm.status.hasANRRuntime ? "Imported" : "Not Imported", ok: vm.status.hasANRRuntime)
-                        Button("Import Folder…") {
-                            let panel = NSOpenPanel()
-                            panel.canChooseFiles = false
-                            panel.canChooseDirectories = true
-                            panel.allowsMultipleSelection = false
-                            panel.prompt = "Import ANR Runtime"
-                            if panel.runModal() == .OK, let url = panel.url {
-                                do {
-                                    try FSR4Integration.importANRRuntime(from: url)
-                                    vm.refreshStatus()
-                                } catch {
-                                    vm.logs.append("[ERROR] \(error.localizedDescription)")
-                                }
-                            }
-                        }
-                        .controlSize(.small)
-                        .disabled(vm.isBusy || !FSR4Integration.isSupportedMacOS)
-                    }
+                    statusBadge(text: vm.status.hasANRRuntime ? "Installed" : "Not Installed", ok: vm.status.hasANRRuntime)
                 }
             } header: {
                 HStack {
@@ -1673,6 +1662,9 @@ struct ContentView: View {
                 Toggle("FSR 4 Support (FSR4Mac)", isOn: $vm.updateFSR4)
                     .disabled(vm.isBusy || !FSR4Integration.isSupportedMacOS)
                     .help("Downloads pikandchute/fsr4-native-macos, patches D3DMetal.framework, and enables DLSS-to-FSR4 upscaling in bottles (requires macOS 26+).")
+                Toggle("ANR Frame Generation (2×/3×)", isOn: $vm.updateANR)
+                    .disabled(vm.isBusy || !FSR4Integration.isSupportedMacOS)
+                    .help("Downloads and compiles the ANR FG-V.B20 Metal runtime into Application Support/fsr4-native-macos/ANR (requires macOS 26+, Xcode Metal Toolchain, spirv-cross, and zstd).")
                 Toggle("Enable MSync + Rosetta 2 AVX", isOn: $vm.enableAVXAndMSync)
                     .disabled(vm.isBusy)
 
