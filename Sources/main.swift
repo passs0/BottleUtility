@@ -1690,12 +1690,44 @@ final class BottleUtilityViewModel: ObservableObject {
 
 // MARK: - Main Content View
 
+private enum UndoAction: String, Identifiable {
+    case dxmt, dxvk, gstreamer, fsr4, anr, d3dmetal, all
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dxmt: return "Undo DXMT Patch?"
+        case .dxvk: return "Undo DXVK Patch?"
+        case .gstreamer: return "Undo GStreamer + FFmpeg Patch?"
+        case .fsr4: return "Undo FSR 4 (FSR4Mac) Patch?"
+        case .anr: return "Undo ANR Frame Generation?"
+        case .d3dmetal: return "Restore Stock Apple D3DMetal?"
+        case .all: return "Undo All Bottle Utility Patches?"
+        }
+    }
+
+    var buttonTitle: String {
+        self == .all ? "Undo All Patches" : "Undo"
+    }
+
+    func message(crossOverName: String, d3dMetalBackupVersion: String) -> String {
+        switch self {
+        case .dxmt: return "Restores the backed-up stock DXMT libraries in \(crossOverName)."
+        case .dxvk: return "Restores the backed-up stock DXVK libraries in \(crossOverName)."
+        case .gstreamer: return "Restores the backed-up stock GStreamer runtime and winegstreamer.so in \(crossOverName)."
+        case .fsr4: return "Restores the original D3DMetal binary in \(crossOverName) and removes FSR4_* keys from your bottles."
+        case .anr: return "Removes the compiled ANR Frame Generation runtime and clears FSR4_FG from your bottles."
+        case .d3dmetal: return "Replaces the custom GPTK runtime in \(crossOverName) with your backed-up stock D3DMetal (\(d3dMetalBackupVersion)) and clears D3DMetal shader caches."
+        case .all: return "Restores backed-up stock DXMT, DXVK, GStreamer, and D3DMetal in \(crossOverName), and removes FSR 4 / ANR runtimes."
+        }
+    }
+}
+
 struct ContentView: View {
     @StateObject private var vm = BottleUtilityViewModel()
     @State private var isConfirmingCachePurge = false
-    @State private var isConfirmingD3DMetalRestore = false
-    @State private var isConfirmingFSR4Restore = false
-    @State private var isConfirmingUndoAll = false
+    @State private var pendingUndo: UndoAction? = nil
 
     var body: some View {
         NavigationSplitView {
@@ -1761,40 +1793,29 @@ struct ContentView: View {
             Text("The caches will be rebuilt as you use CrossOver. This can make the next game launch take longer.")
         }
         .confirmationDialog(
-            "Restore Stock Apple D3DMetal?",
-            isPresented: $isConfirmingD3DMetalRestore,
-            titleVisibility: .visible
-        ) {
-            Button("Restore Stock D3DMetal (\(vm.status.d3dMetalBackupVersion))", role: .destructive) {
-                vm.restoreD3DMetal()
+            pendingUndo?.title ?? "",
+            isPresented: Binding(
+                get: { pendingUndo != nil },
+                set: { if !$0 { pendingUndo = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingUndo
+        ) { action in
+            Button(action.buttonTitle, role: .destructive) {
+                switch action {
+                case .dxmt: vm.restoreDXMT()
+                case .dxvk: vm.restoreDXVK()
+                case .gstreamer: vm.restoreGStreamer()
+                case .fsr4: vm.restoreFSR4()
+                case .anr: vm.removeANR()
+                case .d3dmetal: vm.restoreD3DMetal()
+                case .all: vm.undoAllPatches()
+                }
+                pendingUndo = nil
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Replaces the custom GPTK runtime in \(vm.selectedCrossOverName) with your backed-up stock D3DMetal and clears D3DMetal shader caches.")
-        }
-        .confirmationDialog(
-            "Remove FSR 4 (FSR4Mac)?",
-            isPresented: $isConfirmingFSR4Restore,
-            titleVisibility: .visible
-        ) {
-            Button("Remove FSR 4", role: .destructive) {
-                vm.restoreFSR4()
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Restores the original D3DMetal binary in \(vm.selectedCrossOverName) and removes FSR4_* keys from your bottles.")
-        }
-        .confirmationDialog(
-            "Undo All Bottle Utility Patches?",
-            isPresented: $isConfirmingUndoAll,
-            titleVisibility: .visible
-        ) {
-            Button("Undo All Patches", role: .destructive) {
-                vm.undoAllPatches()
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Restores backed-up stock DXMT, DXVK, GStreamer, and D3DMetal in \(vm.selectedCrossOverName), and removes FSR 4 / ANR runtimes.")
+            Button("Cancel", role: .cancel) { pendingUndo = nil }
+        } message: { action in
+            Text(action.message(crossOverName: vm.selectedCrossOverName, d3dMetalBackupVersion: vm.status.d3dMetalBackupVersion))
         }
         .onAppear {
             vm.refreshStatus()
@@ -1832,7 +1853,7 @@ struct ContentView: View {
                     HStack(spacing: 10) {
                         statusBadge(text: vm.status.dxmtVersion, ok: vm.status.isDXMTUpToDate)
                         if vm.status.hasDXMTBackup {
-                            Button("Restore", role: .destructive) { vm.restoreDXMT() }
+                            Button("Undo", role: .destructive) { pendingUndo = .dxmt }
                                 .controlSize(.small)
                                 .disabled(vm.isBusy)
                         }
@@ -1842,7 +1863,7 @@ struct ContentView: View {
                     HStack(spacing: 10) {
                         statusBadge(text: vm.status.dxvkVersion, ok: vm.status.isDXVKUpToDate)
                         if vm.status.hasDXVKBackup {
-                            Button("Restore", role: .destructive) { vm.restoreDXVK() }
+                            Button("Undo", role: .destructive) { pendingUndo = .dxvk }
                                 .controlSize(.small)
                                 .disabled(vm.isBusy)
                         }
@@ -1852,7 +1873,7 @@ struct ContentView: View {
                     HStack(spacing: 10) {
                         statusBadge(text: vm.status.gstreamerVersion, ok: vm.status.isGStreamerUpToDate)
                         if vm.status.hasGStreamerBackup {
-                            Button("Restore", role: .destructive) { vm.restoreGStreamer() }
+                            Button("Undo", role: .destructive) { pendingUndo = .gstreamer }
                                 .controlSize(.small)
                                 .disabled(vm.isBusy)
                         }
@@ -1865,8 +1886,8 @@ struct ContentView: View {
                     HStack(spacing: 10) {
                         statusBadge(text: vm.status.fsr4Version, ok: vm.status.isFSR4UpToDate)
                         if vm.status.hasFSR4 {
-                            Button("Remove", role: .destructive) {
-                                isConfirmingFSR4Restore = true
+                            Button("Undo", role: .destructive) {
+                                pendingUndo = .fsr4
                             }
                             .controlSize(.small)
                             .disabled(vm.isBusy)
@@ -1877,8 +1898,8 @@ struct ContentView: View {
                     HStack(spacing: 10) {
                         statusBadge(text: vm.status.hasANRRuntime ? "Installed" : "Not Installed", ok: vm.status.hasANRRuntime)
                         if vm.status.hasANRRuntime {
-                            Button("Remove", role: .destructive) {
-                                vm.removeANR()
+                            Button("Undo", role: .destructive) {
+                                pendingUndo = .anr
                             }
                             .controlSize(.small)
                             .disabled(vm.isBusy)
@@ -1914,7 +1935,7 @@ struct ContentView: View {
                 HStack {
                     if vm.status.hasAnyUndoablePatch {
                         Button("Undo All Patches…", role: .destructive) {
-                            isConfirmingUndoAll = true
+                            pendingUndo = .all
                         }
                         .disabled(vm.isBusy || !vm.status.crossoverExists)
                     }
@@ -1950,8 +1971,8 @@ struct ContentView: View {
                         HStack(spacing: 12) {
                             Text(vm.status.d3dMetalBackupVersion)
                                 .foregroundStyle(.secondary)
-                            Button("Restore Original", role: .destructive) {
-                                isConfirmingD3DMetalRestore = true
+                            Button("Undo", role: .destructive) {
+                                pendingUndo = .d3dmetal
                             }
                             .disabled(vm.isBusy || !vm.status.crossoverExists)
                         }
