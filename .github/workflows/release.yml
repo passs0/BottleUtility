@@ -46,7 +46,8 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF#refs/tags/v}"
           else
-            VERSION="2.5.0-${GITHUB_SHA::7}"
+            BASE_VER=$(awk -F'"' '/^VERSION=/{print $2; exit}' build.sh 2>/dev/null || echo "2.7.2")
+            VERSION="${BASE_VER}-${GITHUB_SHA::7}"
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -60,7 +61,7 @@ jobs:
           ./scripts/package_dmg.sh
 
       - name: Upload DMG Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: BottleUtility-${{ steps.get_version.outputs.version }}-macOS
           path: "*.dmg"

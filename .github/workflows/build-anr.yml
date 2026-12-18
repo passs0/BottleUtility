@@ -6,20 +6,16 @@ on:
 jobs:
   build-anr:
     name: Build ANR FG-V.B20 Metal Runtime
-    runs-on: macos-latest
+    runs-on: xcode-27
 
     steps:
       - name: Select Xcode with Metal Toolchain
         run: |
-          for xcode_path in \
-            "/Applications/Xcode_26.6.app" \
-            "/Applications/Xcode.app"; do
-            if [ -d "$xcode_path" ]; then
-              echo "Selecting $xcode_path"
-              sudo xcode-select -s "$xcode_path"
-              break
-            fi
-          done
+          XCODE_APP=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          fi
+          xcodebuild -version
           xcrun --find metal
           xcrun --find metallib
 
@@ -39,7 +35,7 @@ jobs:
           ls -la "$PWD/anr_runtime_v20"
 
       - name: Upload ANR runtime artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: anr-runtime-v20
           path: anr_runtime_v20

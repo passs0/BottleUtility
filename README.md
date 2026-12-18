@@ -31,6 +31,21 @@
 - **Optimizations:** Toggles NVIDIA RTX (`0x10DE`) D3DMetal spoofing, Metal Performance HUD (`MTL_HUD_ENABLED=1`), macOS Game Mode, `WINEMSYNC=1`, `ROSETTA_ADVERTISE_AVX=1`, and Fullscreen Cursor Lock (`CaptureDisplaysForFullscreen=Y`) for existing and new bottles.
 - **Cache cleanup:** Inspects and clears D3DMetal shader caches and GStreamer registries.
 
+## How it compares
+
+| | Bottle Utility | CXPatcher | Stock CrossOver |
+| --- | --- | --- | --- |
+| **Patches in-place (no app duplicate)** | Yes | No (clones app) | n/a |
+| **One-click backup & undo** | Yes | No | n/a |
+| **GStreamer + DXMT + DXVK + D3DMetal** | Yes | Yes | Stock versions |
+| **FSR 4 & ANR Frame Gen (macOS 26+)** | Yes | No | No |
+| **Per-bottle tweaks & cache cleanup** | Yes | Limited | Manual |
+
+**Where Bottle Utility falls short:**
+- Apple Silicon only; no Intel Mac support.
+- Requires CrossOver (or CrossOver Preview) already installed.
+- Ad-hoc signed, not notarized with a Developer ID yet.
+
 ## Standalone Game Fixes
 
 Game-specific fix scripts live separately in [`Addons/`](Addons/) rather than inside the app. Run them on demand in Terminal:
