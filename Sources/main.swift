@@ -1936,10 +1936,10 @@ struct ContentView: View {
                 Toggle("FSR 4 Support (FSR4Mac)", isOn: $vm.updateFSR4)
                     .disabled(vm.isBusy || !FSR4Integration.isSupportedMacOS)
                     .help("Downloads pikandchute/fsr4-native-macos, patches D3DMetal.framework, and enables DLSS-to-FSR4 upscaling in bottles (requires macOS 26+).")
-                Toggle("Install ANR Frame Gen Runtime (2×/3×)", isOn: $vm.updateANR)
+                Toggle("ANR Frame Gen Runtime (2×/3×)", isOn: $vm.updateANR)
                     .disabled(vm.isBusy || !FSR4Integration.isSupportedMacOS)
                     .help("Downloads and compiles the ANR FG-V.B20 Metal runtime into Application Support/fsr4-native-macos/ANR (requires macOS 26+, Xcode Metal Toolchain, spirv-cross, and zstd).")
-                Toggle("Enable MSync + Rosetta 2 AVX", isOn: $vm.enableAVXAndMSync)
+                Toggle("MSync + Rosetta 2 AVX", isOn: $vm.enableAVXAndMSync)
                     .disabled(vm.isBusy)
 
                 HStack {
@@ -2028,7 +2028,7 @@ struct ContentView: View {
                 }
                 .disabled(vm.isBusy || !vm.status.hasFSR4)
                 .help("Selects FSR4_PROFILE in CrossOver bottles (Full, Lite, or Reduced Grid / Lossy).")
-                Toggle("Enable ANR Frame Gen (2×/3×)", isOn: $vm.toggleFSR4ANR)
+                Toggle("ANR Frame Gen (2×/3×)", isOn: $vm.toggleFSR4ANR)
                     .disabled(vm.isBusy || !vm.status.hasFSR4 || !vm.status.hasANRRuntime)
                     .help("Sets FSR4_FG=anr in bottles (requires FSR 4 Support and the ANR runtime installed from the Patcher tab).")
             }
