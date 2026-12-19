@@ -210,8 +210,8 @@ final class BottleUtilityViewModel: ObservableObject {
     @Published var updateGStreamer = true
     @Published var updateDXMT = true
     @Published var updateDXVK = true
-    @Published var updateFSR4 = false
-    @Published var updateANR = false
+    @Published var updateFSR4 = FSR4Integration.isSupportedMacOS
+    @Published var updateANR = FSR4Integration.isSupportedMacOS
     @Published var enableAVXAndMSync = true
 
     // Optimization options
