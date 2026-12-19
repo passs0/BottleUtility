@@ -61,7 +61,7 @@ Game-specific fix scripts live separately in [`Addons/`](Addons/) rather than in
 
 ## Install
 
-Download **`BottleUtility-v2.7.2.dmg`** from [Releases](https://github.com/passs0/BottleUtility/releases/latest) and drag `Bottle Utility.app` to `/Applications`.
+Download **`BottleUtility-v2.8.0.dmg`** from [Releases](https://github.com/passs0/BottleUtility/releases/latest) and drag `Bottle Utility.app` to `/Applications`.
 
 If Gatekeeper blocks the first launch:
 ```zsh
@@ -77,7 +77,7 @@ cp -R "build/Bottle Utility.app" /Applications/
 
 ## Credits
 
-Inspired by [CXPatcher](https://github.com/italomandara/CXPatcher) and [Procyon](https://github.com/italomandara/Procyon) by [@italomandara](https://github.com/italomandara), [fsr4-native-macos](https://github.com/pikandchute/fsr4-native-macos) by [@pikandchute](https://github.com/pikandchute), [3Shain/dxmt](https://github.com/3Shain/dxmt), [Sikarugir-App/gstreamer](https://github.com/Sikarugir-App/gstreamer), and [Gcenx/DXVK-macOS](https://github.com/Gcenx/DXVK-macOS).
+Inspired by [CXPatcher](https://github.com/italomandara/CXPatcher) and [Procyon](https://github.com/italomandara/Procyon) by [@italomandara](https://github.com/italomandara), [fsr4-native-macos](https://github.com/pikandchute/fsr4-native-macos) by [@pikandchute](https://github.com/pikandchute), [HedgehogWSI](https://github.com/masterhej/HedgehogWSI) by [@masterhej](https://github.com/masterhej) (decoupled MoltenVK / DXMT async presenter patches & `CX_LIBVULKAN` CrossOver integration), [Alloy](https://github.com/FlakeIdea/alloy) by [@FlakeIdea](https://github.com/FlakeIdea) (`BGR10A2` Direct scanout DXMT patch), [3Shain/dxmt](https://github.com/3Shain/dxmt), [Sikarugir-App/gstreamer](https://github.com/Sikarugir-App/gstreamer), and [Gcenx/DXVK-macOS](https://github.com/Gcenx/DXVK-macOS).
 
 Built with [Google Antigravity](https://antigravity.google) — 100% AI-written code and UI, steered and tested by hand.
 

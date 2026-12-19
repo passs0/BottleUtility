@@ -1,0 +1,42 @@
+name: Build Patched MoltenVK
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Target architecture (universal recommended for CrossOver)"
+        type: choice
+        options:
+          - universal
+          - x86_64
+          - arm64
+        default: universal
+      deployment_target:
+        description: "Minimum macOS deployment target"
+        required: false
+        default: "13.0"
+
+jobs:
+  build-moltenvk:
+    name: Build HedgehogWSI Patched MoltenVK
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout HedgehogWSI
+        run: git clone --depth 1 https://github.com/masterhej/HedgehogWSI.git hedgehogwsi
+
+      - name: Build patched MoltenVK
+        working-directory: hedgehogwsi
+        run: |
+          ./upstream/moltenvk/build_moltenvk_macos.sh \
+            --arch "${{ inputs.arch }}" \
+            --deployment-target "${{ inputs.deployment_target }}"
+          ls -la out/moltenvk-build/
+
+      - name: Upload patched MoltenVK artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: moltenvk-patched-${{ inputs.arch }}
+          path: hedgehogwsi/out/moltenvk-build
+          retention-days: 90
+          if-no-files-found: error

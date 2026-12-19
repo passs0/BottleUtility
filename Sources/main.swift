@@ -42,6 +42,8 @@ struct ComponentStatus {
     var nvidiaSpoofEnabled: Bool = false
     var avxAndMsyncEnabled: Bool = false
     var fullscreenCursorLockEnabled: Bool = false
+    var decoupledMoltenVKEnabled: Bool = false
+    var hasPatchedMoltenVK: Bool = false
     var cacheSizeBytes: Int64 = 0
 
     var formattedCacheSize: String {
@@ -217,6 +219,7 @@ final class BottleUtilityViewModel: ObservableObject {
     @Published var toggleNvidiaSpoof = false
     @Published var toggleGameMode = true
     @Published var toggleFullscreenCursorLock = false
+    @Published var toggleDecoupledMoltenVK = false
     @Published var toggleFSR4Panel = false
     @Published var fsr4Profile: FSR4Integration.FSR4ModelOption = .auto
     @Published var toggleFSR4ANR = false
@@ -294,6 +297,7 @@ final class BottleUtilityViewModel: ObservableObject {
                 self.toggleGameMode = immediate.gameModeEnabled
                 self.enableAVXAndMSync = immediate.avxAndMsyncEnabled
                 self.toggleFullscreenCursorLock = immediate.fullscreenCursorLockEnabled
+                self.toggleDecoupledMoltenVK = immediate.decoupledMoltenVKEnabled
                 self.toggleFSR4Panel = immediate.fsr4PanelEnabled
                 self.fsr4Profile = immediate.fsr4Profile
                 self.toggleFSR4ANR = immediate.fsr4ANREnabled
@@ -339,6 +343,7 @@ final class BottleUtilityViewModel: ObservableObject {
                 self.toggleGameMode = next.gameModeEnabled
                 self.enableAVXAndMSync = next.avxAndMsyncEnabled
                 self.toggleFullscreenCursorLock = next.fullscreenCursorLockEnabled
+                self.toggleDecoupledMoltenVK = next.decoupledMoltenVKEnabled
                 self.toggleFSR4Panel = next.fsr4PanelEnabled
                 self.fsr4Profile = next.fsr4Profile
                 self.toggleFSR4ANR = next.fsr4ANREnabled
@@ -438,6 +443,9 @@ final class BottleUtilityViewModel: ObservableObject {
         next.latestDXVKTag = latestDXVKTag
         next.latestFSR4Tag = latestFSR4Tag
         next.crossoverExists = fm.fileExists(atPath: cxAppPath)
+        let managedMVKPath = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/BottleUtility/libMoltenVK.dylib").path
+        next.hasPatchedMoltenVK = fm.fileExists(atPath: managedMVKPath)
 
         if let items = try? fm.contentsOfDirectory(atPath: bottlesPath) {
             let bottleDirs = items.filter { item in
@@ -457,6 +465,9 @@ final class BottleUtilityViewModel: ObservableObject {
                     }
                     if content.contains("\"WINEMSYNC\" = \"1\"") && content.contains("\"ROSETTA_ADVERTISE_AVX\" = \"1\"") {
                         next.avxAndMsyncEnabled = true
+                    }
+                    if content.contains("\"MVK_CONFIG_DECOUPLED_PRESENTATION\" = \"1\"") {
+                        next.decoupledMoltenVKEnabled = true
                     }
                 }
                 let userRegPath = "\(bottlesPath)/\(dir)/user.reg"
@@ -1054,6 +1065,7 @@ final class BottleUtilityViewModel: ObservableObject {
         let enableGM = toggleGameMode
         let enableAVX = enableAVXAndMSync
         let enableCursorLock = toggleFullscreenCursorLock
+        let enableDecoupledMVK = toggleDecoupledMoltenVK
         let enableFSR4Panel = toggleFSR4Panel
         let selectedFSR4Profile = fsr4Profile
         let enableFSR4ANR = toggleFSR4ANR && FSR4Integration.hasANRRuntime
@@ -1099,6 +1111,21 @@ final class BottleUtilityViewModel: ObservableObject {
 
                 try Self.updateBottleEnvVar(at: confURL, key: "WINEMSYNC", value: enableAVX ? "1" : nil)
                 try Self.updateBottleEnvVar(at: confURL, key: "ROSETTA_ADVERTISE_AVX", value: enableAVX ? "1" : nil)
+
+                let managedMVKURL = FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent("Library/Application Support/BottleUtility/libMoltenVK.dylib")
+                let hasManagedMVK = FileManager.default.fileExists(atPath: managedMVKURL.path)
+                if hasManagedMVK {
+                    try Self.updateBottleEnvVar(at: confURL, key: "MVK_CONFIG_DECOUPLED_PRESENTATION", value: enableDecoupledMVK ? "1" : nil)
+                    if enableDecoupledMVK {
+                        try Self.updateBottleEnvVar(at: confURL, key: "CX_LIBVULKAN", value: managedMVKURL.path)
+                    } else if existing.contains(managedMVKURL.path) {
+                        try Self.updateBottleEnvVar(at: confURL, key: "CX_LIBVULKAN", value: nil)
+                    }
+                } else if existing.contains(managedMVKURL.path) {
+                    try Self.updateBottleEnvVar(at: confURL, key: "MVK_CONFIG_DECOUPLED_PRESENTATION", value: nil)
+                    try Self.updateBottleEnvVar(at: confURL, key: "CX_LIBVULKAN", value: nil)
+                }
 
                 if FSR4Integration.isInstalled(cxAppPath: cxPath, gptkSubdir: gptkSubdir) {
                     try Self.updateBottleEnvVar(at: confURL, key: "FSR4_PANEL", value: enableFSR4Panel ? "1" : nil)
@@ -1887,7 +1914,7 @@ struct ContentView: View {
                 Toggle("FSR 4 Support (FSR4Mac)", isOn: $vm.updateFSR4)
                     .disabled(vm.isBusy || !FSR4Integration.isSupportedMacOS)
                     .help("Downloads pikandchute/fsr4-native-macos, patches D3DMetal.framework, and enables DLSS-to-FSR4 upscaling in bottles (requires macOS 26+).")
-                Toggle("ANR Frame Generation (2×/3×)", isOn: $vm.updateANR)
+                Toggle("Install ANR Frame Gen Runtime (2×/3×)", isOn: $vm.updateANR)
                     .disabled(vm.isBusy || !FSR4Integration.isSupportedMacOS)
                     .help("Downloads and compiles the ANR FG-V.B20 Metal runtime into Application Support/fsr4-native-macos/ANR (requires macOS 26+, Xcode Metal Toolchain, spirv-cross, and zstd).")
                 Toggle("Enable MSync + Rosetta 2 AVX", isOn: $vm.enableAVXAndMSync)
@@ -1963,6 +1990,12 @@ struct ContentView: View {
                 Toggle("Fullscreen Cursor Lock", isOn: $vm.toggleFullscreenCursorLock)
                     .disabled(vm.isBusy)
                     .help("Sets CaptureDisplaysForFullscreen=Y in existing bottles and new-bottle templates to stop the cursor from flashing in fullscreen games (keeps native Apple cursor; may block Cmd+Tab while fullscreen).")
+                Toggle("Decoupled MoltenVK (Vulkan / DX9 / DXVK)", isOn: $vm.toggleDecoupledMoltenVK)
+                    .disabled(vm.isBusy || !vm.status.hasPatchedMoltenVK)
+                    .help("Enables MVK_CONFIG_DECOUPLED_PRESENTATION=1 and CX_LIBVULKAN for VSync-off Vulkan, DX9, and DXVK bottles (requires patched libMoltenVK.dylib in ~/Library/Application Support/BottleUtility/; VSync ON and D3DMetal/DXMT bottles are unaffected).")
+            }
+
+            Section("FSR 4 & Frame Generation") {
                 Toggle("FSR 4 Overlay Panel", isOn: $vm.toggleFSR4Panel)
                     .disabled(vm.isBusy || !vm.status.hasFSR4)
                     .help("Launches FSR4 Panel.app alongside games to switch FSR 4 models, sharpness, and diagnostics (requires FSR 4 Support installed).")
@@ -1973,9 +2006,9 @@ struct ContentView: View {
                 }
                 .disabled(vm.isBusy || !vm.status.hasFSR4)
                 .help("Selects FSR4_PROFILE in CrossOver bottles (Full, Lite, or Reduced Grid / Lossy).")
-                Toggle("ANR Frame Generation (2×/3×)", isOn: $vm.toggleFSR4ANR)
+                Toggle("Enable ANR Frame Gen (2×/3×)", isOn: $vm.toggleFSR4ANR)
                     .disabled(vm.isBusy || !vm.status.hasFSR4 || !vm.status.hasANRRuntime)
-                    .help("Sets FSR4_FG=anr in bottles when a local ANR runtime folder (manifest.json + kernels.metallib) has been imported.")
+                    .help("Sets FSR4_FG=anr in bottles (requires FSR 4 Support and the ANR runtime installed from the Patcher tab).")
             }
         }
         .formStyle(.grouped)

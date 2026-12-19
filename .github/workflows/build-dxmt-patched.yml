@@ -1,0 +1,90 @@
+name: Build Patched DXMT
+
+on:
+  workflow_dispatch:
+    inputs:
+      patch_track:
+        description: "HedgehogWSI DXMT patch track (v0.72 = validated CrossOver 26.3 ABI; head = experimental DX11+DX12)"
+        type: choice
+        options:
+          - v0.72
+          - head
+        default: v0.72
+      dxmt_ref:
+        description: "Optional override DXMT commit/tag (leave empty to use track default)"
+        required: false
+        default: ""
+      include_hedgehogwsi:
+        description: "Apply HedgehogWSI opt-in async latest-frame presenter (DXMT_ASYNC_PRESENT=1)"
+        type: boolean
+        required: false
+        default: true
+      include_alloy_direct:
+        description: "Apply Alloy 0012 BGR10A2 Direct scanout patch for 10-bit DX10/11 layers"
+        type: boolean
+        required: false
+        default: true
+
+jobs:
+  package-dxmt-patches:
+    name: Package Patched DXMT (${{ inputs.patch_track }})
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout DXMT and upstream patches
+        run: |
+          set -euo pipefail
+          TRACK="${{ inputs.patch_track }}"
+          REF="${{ inputs.dxmt_ref }}"
+          if [ -z "$REF" ]; then
+            if [ "$TRACK" = "head" ]; then
+              REF="f9bff574266e135291e00099de2268738b1f72ce"
+            else
+              REF="3d8d2aa15564401cbc978014950b14aa87c686c0"
+            fi
+          fi
+          git clone https://github.com/3Shain/dxmt.git dxmt-src
+          git -C dxmt-src checkout "$REF"
+
+          git clone --depth 1 https://github.com/masterhej/HedgehogWSI.git hedgehogwsi
+          curl -fsSL "https://raw.githubusercontent.com/FlakeIdea/alloy/main/patches/dxmt-main/0012-presenter-10-bit-layer-shown-directly.patch" \
+            -o alloy-0012-bgr10a2-direct.patch
+
+      - name: Apply selected patches
+        run: |
+          set -euo pipefail
+          TRACK="${{ inputs.patch_track }}"
+          if [ "$TRACK" = "head" ]; then
+            HWSI_PATCH="../hedgehogwsi/upstream/dxmt/patches/head/0001-dxmt-add-opt-in-async-latest-frame-presenter-d3d11-d3d12.patch"
+          else
+            HWSI_PATCH="../hedgehogwsi/upstream/dxmt/patches/v0.72/0001-dxmt-add-opt-in-async-latest-frame-presenter.patch"
+          fi
+          cd dxmt-src
+          if [ "${{ inputs.include_hedgehogwsi }}" = "true" ]; then
+            echo "Applying HedgehogWSI patch ($TRACK)..."
+            git apply --check "$HWSI_PATCH"
+            git apply "$HWSI_PATCH"
+          fi
+          if [ "${{ inputs.include_alloy_direct }}" = "true" ]; then
+            echo "Applying Alloy 0012 BGR10A2 Direct scanout patch..."
+            git apply --check ../alloy-0012-bgr10a2-direct.patch
+            git apply ../alloy-0012-bgr10a2-direct.patch
+          fi
+          git diff --stat
+
+      - name: Package patched DXMT source & patches
+        run: |
+          mkdir -p out/patches
+          cp alloy-0012-bgr10a2-direct.patch out/patches/
+          cp hedgehogwsi/upstream/dxmt/patches/"${{ inputs.patch_track }}"/*.patch out/patches/
+          cp hedgehogwsi/upstream/dxmt/build_dxmt_macos.sh out/
+          git -C dxmt-src diff > out/patches/combined-dxmt.patch
+          ls -la out/ out/patches/
+
+      - name: Upload patched DXMT patch bundle
+        uses: actions/upload-artifact@v5
+        with:
+          name: dxmt-patched-bundle-${{ inputs.patch_track }}
+          path: out
+          retention-days: 90
+          if-no-files-found: error
