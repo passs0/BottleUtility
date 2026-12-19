@@ -312,7 +312,7 @@ final class BottleUtilityViewModel: ObservableObject {
                 async let gstRel = try? self.fetchLatestGitHubRelease(repo: "Sikarugir-App/gstreamer")
                 async let dxmtRel = try? self.fetchLatestGitHubRelease(repo: "3Shain/dxmt")
                 async let dxvkRel = try? self.fetchLatestGitHubRelease(repo: "Gcenx/DXVK-macOS")
-                async let fsr4Rel = try? self.fetchLatestGitHubRelease(repo: FSR4Integration.repo)
+                async let fsr4Rel = try? self.fetchLatestFSR4MacRelease()
                 if let tag = await gstRel?.tagName { latestGst = tag }
                 if let tag = await dxmtRel?.tagName { latestDxmt = tag }
                 if let tag = await dxvkRel?.tagName { latestDxvk = tag }
@@ -861,8 +861,8 @@ final class BottleUtilityViewModel: ObservableObject {
                     guard FSR4Integration.isSupportedMacOS else {
                         throw BottleUtilityError.message("FSR 4 (FSR4Mac) requires macOS 26 or newer.")
                     }
-                    await self.log("Resolving latest FSR4Mac release from \(FSR4Integration.repo)...")
-                    let release = try await self.fetchLatestGitHubRelease(repo: FSR4Integration.repo)
+                    await self.log("Resolving latest compatible FSR4Mac release from \(FSR4Integration.repo)...")
+                    let release = try await self.fetchLatestFSR4MacRelease()
                     guard let fsr4URL = release.assets.first(where: { $0.name.hasPrefix("FSR4-Mac-") && $0.name.hasSuffix(".zip") })?.browserDownloadURL else {
                         throw BottleUtilityError.message("Could not locate FSR4-Mac-*.zip in release \(release.tagName).")
                     }
@@ -1351,6 +1351,28 @@ final class BottleUtilityViewModel: ObservableObject {
             throw BottleUtilityError.message("GitHub API returned HTTP \(http.statusCode) for \(repo)")
         }
         return try JSONDecoder().decode(GitHubRelease.self, from: data)
+    }
+
+    // pikandchute/fsr4-native-macos v5.0+ switched to OmniScale / MFXSwitchRuntime (.pkg installer).
+    // Resolve the newest release that still ships the compatible FSR4-Mac-*.zip CrossOver payload.
+    nonisolated private func fetchLatestFSR4MacRelease() async throws -> GitHubRelease {
+        guard let url = URL(string: "https://api.github.com/repos/\(FSR4Integration.repo)/releases?per_page=30") else {
+            throw BottleUtilityError.message("Invalid GitHub repository: \(FSR4Integration.repo)")
+        }
+        var request = URLRequest(url: url)
+        request.setValue("BottleUtility", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw BottleUtilityError.message("GitHub API returned HTTP \(http.statusCode) for \(FSR4Integration.repo)")
+        }
+        let releases = try JSONDecoder().decode([GitHubRelease].self, from: data)
+        guard let match = releases.first(where: { release in
+            release.assets.contains(where: { $0.name.hasPrefix("FSR4-Mac-") && $0.name.hasSuffix(".zip") })
+        }) else {
+            throw BottleUtilityError.message("Could not locate any compatible FSR4-Mac-*.zip release in \(FSR4Integration.repo).")
+        }
+        return match
     }
 
     nonisolated private func downloadFile(from url: URL, to destination: URL) async throws {
