@@ -48,6 +48,16 @@ struct ComponentStatus {
     var moltenVKInstalledTag: String = ""
     var latestMoltenVKTag: String? = nil
     var moltenVKVersion: String = "Not Installed"
+    var hasAudioFollow: Bool = false
+    var audioFollowInstalledTag: String = ""
+    var latestAudioFollowTag: String? = nil
+    var audioFollowVersion: String = "Not Installed"
+    var audioFollowEnabled: Bool = false
+    var hasUE5Apple7: Bool = false
+    var ue5Apple7InstalledTag: String = ""
+    var latestUE5Apple7Tag: String? = nil
+    var ue5Apple7Version: String = "Not Installed"
+    var ue5Apple7Enabled: Bool = false
     var cacheSizeBytes: Int64 = 0
 
     var formattedCacheSize: String {
@@ -130,12 +140,36 @@ struct ComponentStatus {
         hasPatchedMoltenVK && !moltenVKNeedsUpdate
     }
 
+    var audioFollowNeedsUpdate: Bool {
+        guard hasAudioFollow, let latest = latestAudioFollowTag else { return false }
+        let installedNorm = Self.normalizeTag(audioFollowInstalledTag)
+        let latestNorm = Self.normalizeTag(latest)
+        guard !installedNorm.isEmpty, !latestNorm.isEmpty else { return false }
+        return installedNorm.compare(latestNorm, options: .numeric) == .orderedAscending
+    }
+
+    var isAudioFollowUpToDate: Bool {
+        hasAudioFollow && !audioFollowNeedsUpdate
+    }
+
+    var ue5Apple7NeedsUpdate: Bool {
+        guard hasUE5Apple7, let latest = latestUE5Apple7Tag else { return false }
+        let installedNorm = Self.normalizeTag(ue5Apple7InstalledTag)
+        let latestNorm = Self.normalizeTag(latest)
+        guard !installedNorm.isEmpty, !latestNorm.isEmpty else { return false }
+        return installedNorm.compare(latestNorm, options: .numeric) == .orderedAscending
+    }
+
+    var isUE5Apple7UpToDate: Bool {
+        hasUE5Apple7 && !ue5Apple7NeedsUpdate
+    }
+
     var hasUpdatesAvailable: Bool {
-        gstreamerNeedsUpdate || dxmtNeedsUpdate || dxvkNeedsUpdate || fsr4NeedsUpdate || moltenVKNeedsUpdate
+        gstreamerNeedsUpdate || dxmtNeedsUpdate || dxvkNeedsUpdate || fsr4NeedsUpdate || moltenVKNeedsUpdate || audioFollowNeedsUpdate || ue5Apple7NeedsUpdate
     }
 
     var hasAnyUndoablePatch: Bool {
-        hasFSR4 || hasANRRuntime || hasDXMTBackup || hasDXVKBackup || hasGStreamerBackup || hasD3DMetalBackup || hasPatchedMoltenVK
+        hasFSR4 || hasANRRuntime || hasDXMTBackup || hasDXVKBackup || hasGStreamerBackup || hasD3DMetalBackup || hasPatchedMoltenVK || hasAudioFollow || hasUE5Apple7
     }
 
     var isReady: Bool {
@@ -221,6 +255,8 @@ final class BottleUtilityViewModel: ObservableObject {
     private var cachedLatestDXVKTag: String?
     private var cachedLatestFSR4Tag: String?
     private var cachedLatestMoltenVKTag: String?
+    private var cachedLatestAudioFollowTag: String?
+    private var cachedLatestUE5Apple7Tag: String?
     private var lastReleaseCheckDate: Date?
 
     // Patcher options
@@ -230,6 +266,8 @@ final class BottleUtilityViewModel: ObservableObject {
     @Published var updateFSR4 = FSR4Integration.isSupportedMacOS
     @Published var updateANR = FSR4Integration.isSupportedMacOS
     @Published var updateMoltenVK = false
+    @Published var updateAudioFollow = false
+    @Published var updateUE5Apple7 = false
     @Published var enableAVXAndMSync = true
 
     // Optimization options
@@ -239,6 +277,8 @@ final class BottleUtilityViewModel: ObservableObject {
     @Published var toggleFullscreenCursorLock = false
     @Published var toggleDecoupledMoltenVK = false
     @Published var toggleDXMTAsyncPresent = false
+    @Published var toggleAudioFollow = false
+    @Published var toggleUE5Apple7 = false
     @Published var toggleFSR4Panel = false
     @Published var fsr4Profile: FSR4Integration.FSR4ModelOption = .auto
     @Published var toggleFSR4ANR = false
@@ -297,6 +337,8 @@ final class BottleUtilityViewModel: ObservableObject {
         let cachedDxvk = cachedLatestDXVKTag
         let cachedFsr4 = cachedLatestFSR4Tag
         let cachedMvk = cachedLatestMoltenVKTag
+        let cachedAudioFollow = cachedLatestAudioFollowTag
+        let cachedUE5Apple7 = cachedLatestUE5Apple7Tag
         let shouldFetchReleases = lastReleaseCheckDate.map { Date().timeIntervalSince($0) > 300 } ?? true
 
         Task.detached {
@@ -308,7 +350,9 @@ final class BottleUtilityViewModel: ObservableObject {
                 latestDXMTTag: cachedDxmt,
                 latestDXVKTag: cachedDxvk,
                 latestFSR4Tag: cachedFsr4,
-                latestMoltenVKTag: cachedMvk
+                latestMoltenVKTag: cachedMvk,
+                latestAudioFollowTag: cachedAudioFollow,
+                latestUE5Apple7Tag: cachedUE5Apple7
             )
             await MainActor.run {
                 guard self.selectedCrossOverPath == cxPath else { return }
@@ -320,6 +364,8 @@ final class BottleUtilityViewModel: ObservableObject {
                 self.toggleFullscreenCursorLock = immediate.fullscreenCursorLockEnabled
                 self.toggleDecoupledMoltenVK = immediate.decoupledMoltenVKEnabled
                 self.toggleDXMTAsyncPresent = immediate.dxmtAsyncPresentEnabled
+                self.toggleAudioFollow = immediate.audioFollowEnabled
+                self.toggleUE5Apple7 = immediate.ue5Apple7Enabled
                 self.toggleFSR4Panel = immediate.fsr4PanelEnabled
                 self.fsr4Profile = immediate.fsr4Profile
                 self.toggleFSR4ANR = immediate.fsr4ANREnabled
@@ -331,23 +377,31 @@ final class BottleUtilityViewModel: ObservableObject {
             var latestDxvk = cachedDxvk
             var latestFsr4 = cachedFsr4
             var latestMvk = cachedMvk
-            if shouldFetchReleases || latestGst == nil || latestDxmt == nil || latestDxvk == nil || latestFsr4 == nil || latestMvk == nil {
+            var latestAudioFollow = cachedAudioFollow
+            var latestUE5Apple7 = cachedUE5Apple7
+            if shouldFetchReleases || latestGst == nil || latestDxmt == nil || latestDxvk == nil || latestFsr4 == nil || latestMvk == nil || latestAudioFollow == nil || latestUE5Apple7 == nil {
                 async let gstRel = try? self.fetchLatestGitHubRelease(repo: "Sikarugir-App/gstreamer")
                 async let dxmtRel = try? self.fetchLatestGitHubRelease(repo: "3Shain/dxmt")
                 async let dxvkRel = try? self.fetchLatestGitHubRelease(repo: "Gcenx/DXVK-macOS")
                 async let fsr4Rel = try? self.fetchLatestFSR4MacRelease()
                 async let mvkRel = try? self.fetchLatestGitHubRelease(repo: HedgehogIntegration.repo)
+                async let audioRel = try? self.fetchLatestGitHubRelease(repo: BottlePluginIntegration.audioFollow.repo)
+                async let apple7Rel = try? self.fetchLatestGitHubRelease(repo: BottlePluginIntegration.ue5Apple7.repo)
                 if let tag = await gstRel?.tagName { latestGst = tag }
                 if let tag = await dxmtRel?.tagName { latestDxmt = tag }
                 if let tag = await dxvkRel?.tagName { latestDxvk = tag }
                 if let tag = await fsr4Rel?.tagName { latestFsr4 = tag }
                 if let tag = await mvkRel?.tagName { latestMvk = tag }
+                if let tag = await audioRel?.tagName { latestAudioFollow = tag }
+                if let tag = await apple7Rel?.tagName { latestUE5Apple7 = tag }
             }
             let finalLatestGst = latestGst
             let finalLatestDxmt = latestDxmt
             let finalLatestDxvk = latestDxvk
             let finalLatestFsr4 = latestFsr4
             let finalLatestMvk = latestMvk
+            let finalLatestAudioFollow = latestAudioFollow
+            let finalLatestUE5Apple7 = latestUE5Apple7
             let next = Self.inspectStatus(
                 cxAppPath: cxPath,
                 bottlesPath: btlPath,
@@ -355,7 +409,9 @@ final class BottleUtilityViewModel: ObservableObject {
                 latestDXMTTag: finalLatestDxmt,
                 latestDXVKTag: finalLatestDxvk,
                 latestFSR4Tag: finalLatestFsr4,
-                latestMoltenVKTag: finalLatestMvk
+                latestMoltenVKTag: finalLatestMvk,
+                latestAudioFollowTag: finalLatestAudioFollow,
+                latestUE5Apple7Tag: finalLatestUE5Apple7
             )
             await MainActor.run {
                 guard self.selectedCrossOverPath == cxPath else { return }
@@ -364,6 +420,8 @@ final class BottleUtilityViewModel: ObservableObject {
                 if finalLatestDxvk != nil { self.cachedLatestDXVKTag = finalLatestDxvk }
                 if finalLatestFsr4 != nil { self.cachedLatestFSR4Tag = finalLatestFsr4 }
                 if finalLatestMvk != nil { self.cachedLatestMoltenVKTag = finalLatestMvk }
+                if finalLatestAudioFollow != nil { self.cachedLatestAudioFollowTag = finalLatestAudioFollow }
+                if finalLatestUE5Apple7 != nil { self.cachedLatestUE5Apple7Tag = finalLatestUE5Apple7 }
                 if shouldFetchReleases { self.lastReleaseCheckDate = Date() }
                 self.status = next
                 self.toggleMetalHUD = next.metalHudEnabled
@@ -373,6 +431,8 @@ final class BottleUtilityViewModel: ObservableObject {
                 self.toggleFullscreenCursorLock = next.fullscreenCursorLockEnabled
                 self.toggleDecoupledMoltenVK = next.decoupledMoltenVKEnabled
                 self.toggleDXMTAsyncPresent = next.dxmtAsyncPresentEnabled
+                self.toggleAudioFollow = next.audioFollowEnabled
+                self.toggleUE5Apple7 = next.ue5Apple7Enabled
                 self.toggleFSR4Panel = next.fsr4PanelEnabled
                 self.fsr4Profile = next.fsr4Profile
                 self.toggleFSR4ANR = next.fsr4ANREnabled
@@ -464,7 +524,9 @@ final class BottleUtilityViewModel: ObservableObject {
         latestDXMTTag: String? = nil,
         latestDXVKTag: String? = nil,
         latestFSR4Tag: String? = nil,
-        latestMoltenVKTag: String? = nil
+        latestMoltenVKTag: String? = nil,
+        latestAudioFollowTag: String? = nil,
+        latestUE5Apple7Tag: String? = nil
     ) -> ComponentStatus {
         let fm = FileManager.default
         var next = ComponentStatus()
@@ -473,6 +535,8 @@ final class BottleUtilityViewModel: ObservableObject {
         next.latestDXVKTag = latestDXVKTag
         next.latestFSR4Tag = latestFSR4Tag
         next.latestMoltenVKTag = latestMoltenVKTag
+        next.latestAudioFollowTag = latestAudioFollowTag
+        next.latestUE5Apple7Tag = latestUE5Apple7Tag
         next.crossoverExists = fm.fileExists(atPath: cxAppPath)
         next.hasPatchedMoltenVK = HedgehogIntegration.hasInstalledMoltenVK
         if next.hasPatchedMoltenVK {
@@ -496,6 +560,35 @@ final class BottleUtilityViewModel: ObservableObject {
         } else {
             next.moltenVKVersion = "Not Installed"
         }
+
+        let audioSpec = BottlePluginIntegration.audioFollow
+        next.hasAudioFollow = BottlePluginIntegration.isInstalled(audioSpec)
+        if next.hasAudioFollow {
+            next.audioFollowInstalledTag = BottlePluginIntegration.installedTag(for: audioSpec)
+        }
+        next.audioFollowVersion = BottlePluginIntegration.versionDisplay(
+            for: audioSpec,
+            installed: next.hasAudioFollow,
+            installedTag: next.audioFollowInstalledTag,
+            latestTag: latestAudioFollowTag,
+            needsUpdate: next.audioFollowNeedsUpdate
+        )
+
+        let apple7Spec = BottlePluginIntegration.ue5Apple7
+        next.hasUE5Apple7 = BottlePluginIntegration.isInstalled(apple7Spec)
+        if next.hasUE5Apple7 {
+            next.ue5Apple7InstalledTag = BottlePluginIntegration.installedTag(for: apple7Spec)
+        }
+        next.ue5Apple7Version = BottlePluginIntegration.versionDisplay(
+            for: apple7Spec,
+            installed: next.hasUE5Apple7,
+            installedTag: next.ue5Apple7InstalledTag,
+            latestTag: latestUE5Apple7Tag,
+            needsUpdate: next.ue5Apple7NeedsUpdate
+        )
+
+        let audioDylibPath = BottlePluginIntegration.dylibURL(for: audioSpec).path
+        let apple7DylibPath = BottlePluginIntegration.dylibURL(for: apple7Spec).path
 
         if let items = try? fm.contentsOfDirectory(atPath: bottlesPath) {
             let bottleDirs = items.filter { item in
@@ -521,6 +614,12 @@ final class BottleUtilityViewModel: ObservableObject {
                     }
                     if content.contains("\"DXMT_ASYNC_PRESENT\" = \"1\"") {
                         next.dxmtAsyncPresentEnabled = true
+                    }
+                    if BottlePluginIntegration.bottleHasDyldLibrary(confContent: content, dylibPath: audioDylibPath) {
+                        next.audioFollowEnabled = true
+                    }
+                    if BottlePluginIntegration.bottleHasDyldLibrary(confContent: content, dylibPath: apple7DylibPath) {
+                        next.ue5Apple7Enabled = true
                     }
                 }
                 let userRegPath = "\(bottlesPath)/\(dir)/user.reg"
@@ -755,6 +854,8 @@ final class BottleUtilityViewModel: ObservableObject {
         let doFsr4 = updateFSR4
         let doAnr = updateANR
         let doMvk = updateMoltenVK
+        let doAudioFollow = updateAudioFollow
+        let doUE5Apple7 = updateUE5Apple7
         let doFsr4Panel = toggleFSR4Panel
         let doFsr4Profile = fsr4Profile
         let doFsr4ANR = toggleFSR4ANR
@@ -975,6 +1076,52 @@ final class BottleUtilityViewModel: ObservableObject {
                 }
             }
 
+            if doAudioFollow {
+                if current.isAudioFollowUpToDate {
+                    await self.log("[Skip] Follow Mac Sound Output is already up to date (\(current.audioFollowVersion)).")
+                } else {
+                    let spec = BottlePluginIntegration.audioFollow
+                    await self.log("Resolving latest \(spec.displayName) release from \(spec.repo)...")
+                    let release = try await self.fetchLatestGitHubRelease(repo: spec.repo)
+                    try await BottlePluginIntegration.install(
+                        spec,
+                        from: release,
+                        tempRoot: tempRoot,
+                        download: { url, dest in try await self.downloadFile(from: url, to: dest) },
+                        log: { message in await self.log(message) }
+                    )
+                    let dylibPath = BottlePluginIntegration.dylibURL(for: spec).path
+                    await self.log("\(spec.displayName) \(release.tagName) installed. Enabling in existing bottles...")
+                    for confURL in Self.bottleConfURLs(in: btlPath) {
+                        try BottlePluginIntegration.updateBottleDyldInsertLibraries(at: confURL, adding: [dylibPath], removing: [])
+                    }
+                }
+            }
+
+            if doUE5Apple7 {
+                if current.isUE5Apple7UpToDate {
+                    await self.log("[Skip] UE5 Nanite Apple7 (M1) Bridge is already up to date (\(current.ue5Apple7Version)).")
+                } else {
+                    let spec = BottlePluginIntegration.ue5Apple7
+                    await self.log("Resolving latest \(spec.displayName) release from \(spec.repo)...")
+                    let release = try await self.fetchLatestGitHubRelease(repo: spec.repo)
+                    try await BottlePluginIntegration.install(
+                        spec,
+                        from: release,
+                        tempRoot: tempRoot,
+                        download: { url, dest in try await self.downloadFile(from: url, to: dest) },
+                        log: { message in await self.log(message) }
+                    )
+                    let dylibPath = BottlePluginIntegration.dylibURL(for: spec).path
+                    await self.log("\(spec.displayName) \(release.tagName) installed. Enabling in existing bottles...")
+                    for confURL in Self.bottleConfURLs(in: btlPath) {
+                        try BottlePluginIntegration.updateBottleDyldInsertLibraries(at: confURL, adding: [dylibPath], removing: [])
+                        try Self.updateBottleEnvVar(at: confURL, key: "D3DM_SUPPORT_DXR", value: "0")
+                        try Self.updateBottleEnvVar(at: confURL, key: "D3DM_ENABLE_METALFX", value: "1")
+                    }
+                }
+            }
+
             if didModifyBundle {
                 Self.purgeGStreamerRegistry()
             }
@@ -1079,6 +1226,14 @@ final class BottleUtilityViewModel: ObservableObject {
                 try HedgehogIntegration.removeMoltenVK(bottlesPath: btlPath)
                 await self.log("Removed HedgehogWSI patched MoltenVK.")
             }
+            if BottlePluginIntegration.isInstalled(BottlePluginIntegration.audioFollow) {
+                try BottlePluginIntegration.remove(BottlePluginIntegration.audioFollow, bottlesPath: btlPath)
+                await self.log("Removed Follow Mac Sound Output plugin.")
+            }
+            if BottlePluginIntegration.isInstalled(BottlePluginIntegration.ue5Apple7) {
+                try BottlePluginIntegration.remove(BottlePluginIntegration.ue5Apple7, bottlesPath: btlPath)
+                await self.log("Removed UE5 Nanite Apple7 (M1) Bridge plugin.")
+            }
             if fm.fileExists(atPath: Self.componentBackupDir(for: cxPath, component: "dxmt")) {
                 try await self.restoreBackedUpComponent(name: "DXMT", key: "dxmt", targetRelPath: "lib/dxmt", cxPath: cxPath, cxName: cxName, sign: false)
             }
@@ -1156,6 +1311,8 @@ final class BottleUtilityViewModel: ObservableObject {
         let enableCursorLock = toggleFullscreenCursorLock
         let enableDecoupledMVK = toggleDecoupledMoltenVK
         let enableDXMTAsync = toggleDXMTAsyncPresent
+        let enableAudioFollow = toggleAudioFollow
+        let enableUE5Apple7 = toggleUE5Apple7
         let enableFSR4Panel = toggleFSR4Panel
         let selectedFSR4Profile = fsr4Profile
         let enableFSR4ANR = toggleFSR4ANR && FSR4Integration.hasANRRuntime
@@ -1218,6 +1375,28 @@ final class BottleUtilityViewModel: ObservableObject {
                 }
 
                 try Self.updateBottleEnvVar(at: confURL, key: "DXMT_ASYNC_PRESENT", value: enableDXMTAsync ? "1" : nil)
+
+                let audioPath = BottlePluginIntegration.dylibURL(for: BottlePluginIntegration.audioFollow).path
+                let apple7Path = BottlePluginIntegration.dylibURL(for: BottlePluginIntegration.ue5Apple7).path
+                var dyldAdd: [String] = []
+                var dyldRemove: [String] = []
+                if BottlePluginIntegration.isInstalled(BottlePluginIntegration.audioFollow) && enableAudioFollow {
+                    dyldAdd.append(audioPath)
+                } else {
+                    dyldRemove.append(audioPath)
+                }
+                if BottlePluginIntegration.isInstalled(BottlePluginIntegration.ue5Apple7) && enableUE5Apple7 {
+                    dyldAdd.append(apple7Path)
+                    try Self.updateBottleEnvVar(at: confURL, key: "D3DM_SUPPORT_DXR", value: "0")
+                    try Self.updateBottleEnvVar(at: confURL, key: "D3DM_ENABLE_METALFX", value: "1")
+                } else {
+                    dyldRemove.append(apple7Path)
+                    if existing.contains(apple7Path) {
+                        try Self.updateBottleEnvVar(at: confURL, key: "D3DM_SUPPORT_DXR", value: nil)
+                        try Self.updateBottleEnvVar(at: confURL, key: "D3DM_ENABLE_METALFX", value: nil)
+                    }
+                }
+                try BottlePluginIntegration.updateBottleDyldInsertLibraries(at: confURL, adding: dyldAdd, removing: dyldRemove)
 
                 if FSR4Integration.isInstalled(cxAppPath: cxPath, gptkSubdir: gptkSubdir) {
                     try Self.updateBottleEnvVar(at: confURL, key: "FSR4_PANEL", value: enableFSR4Panel ? "1" : nil)
@@ -1860,7 +2039,7 @@ private enum UndoAction: String, Identifiable {
         case .fsr4: return "Restores the original D3DMetal binary in \(crossOverName) and removes FSR4_* keys from your bottles."
         case .anr: return "Removes the compiled ANR Frame Generation runtime and clears FSR4_FG from your bottles."
         case .d3dmetal: return "Replaces the custom GPTK runtime in \(crossOverName) with your backed-up stock D3DMetal (\(d3dMetalBackupVersion)) and clears D3DMetal shader caches."
-        case .all: return "Restores backed-up stock DXMT, DXVK, GStreamer, and D3DMetal in \(crossOverName), and removes FSR 4, ANR, and HedgehogWSI MoltenVK runtimes."
+        case .all: return "Restores backed-up stock DXMT, DXVK, GStreamer, and D3DMetal in \(crossOverName), and removes FSR 4, ANR, HedgehogWSI MoltenVK, Follow Mac Sound Output, and UE5 Apple7 runtimes."
         }
     }
 }
@@ -2011,6 +2190,12 @@ struct ContentView: View {
                 LabeledContent("HedgehogWSI MoltenVK") {
                     statusBadge(text: vm.status.moltenVKVersion, ok: vm.status.isMoltenVKUpToDate)
                 }
+                LabeledContent("Follow Mac Sound Output") {
+                    statusBadge(text: vm.status.audioFollowVersion, ok: vm.status.isAudioFollowUpToDate)
+                }
+                LabeledContent("UE5 Nanite Apple7 (M1)") {
+                    statusBadge(text: vm.status.ue5Apple7Version, ok: vm.status.isUE5Apple7UpToDate)
+                }
             } header: {
                 HStack {
                     Text("\(vm.selectedCrossOverName) Runtime")
@@ -2037,6 +2222,14 @@ struct ContentView: View {
                 Toggle("HedgehogWSI MoltenVK (Decoupled)", isOn: $vm.updateMoltenVK)
                     .disabled(vm.isBusy)
                     .help("Downloads and SHA-256 verifies the latest universal libMoltenVK.dylib from masterhej/HedgehogWSI into Application Support/BottleUtility and enables Decoupled MoltenVK in bottles (VSync-off Vulkan/DX9/DXVK).")
+                Toggle("Follow Mac Sound Output (NotProton Audio)", isOn: $vm.updateAudioFollow)
+                    .disabled(vm.isBusy)
+                    .help("Downloads and SHA-256 verifies NotProtonAudio.dylib from woahitsraj/notproton-audio into Application Support/BottleUtility so Wine CoreAudio follows macOS Control Center output changes under Rosetta.")
+                Toggle("UE5 Nanite Apple7 (M1) Bridge", isOn: $vm.updateUE5Apple7)
+                    .disabled(vm.isBusy)
+                    .help(BottlePluginIntegration.isApple7GPU
+                        ? "Downloads ue5-d3dmetal-apple7.dylib from MRFOX1230/ue5-d3dmetal-apple7 into Application Support/BottleUtility to enable UE5 SM6 Nanite on Apple M1 (Apple7) GPUs."
+                        : "Downloads ue5-d3dmetal-apple7.dylib from MRFOX1230/ue5-d3dmetal-apple7. Intended for Apple M1 (Apple7) GPUs; M2+ GPUs already have native 64-bit atomics.")
                 Toggle("MSync + Rosetta 2 AVX", isOn: $vm.enableAVXAndMSync)
                     .disabled(vm.isBusy)
 
@@ -2116,6 +2309,14 @@ struct ContentView: View {
                 Toggle("DXMT Async Presentation (VSync Off)", isOn: $vm.toggleDXMTAsyncPresent)
                     .disabled(vm.isBusy)
                     .help("Sets DXMT_ASYNC_PRESENT=1 in bottles to opt in to HedgehogWSI's decoupled latest-frame presenter when using a patched DXMT build (no-op on stock DXMT).")
+                Toggle("Follow Mac Sound Output", isOn: $vm.toggleAudioFollow)
+                    .disabled(vm.isBusy || !vm.status.hasAudioFollow)
+                    .help("Injects NotProtonAudio.dylib via DYLD_INSERT_LIBRARIES so Wine playback streams follow macOS Control Center output changes (Rosetta; install from the Runtime tab).")
+                Toggle("UE5 Nanite Apple7 (M1) Bridge", isOn: $vm.toggleUE5Apple7)
+                    .disabled(vm.isBusy || !vm.status.hasUE5Apple7)
+                    .help(BottlePluginIntegration.isApple7GPU
+                        ? "Injects ue5-d3dmetal-apple7.dylib via DYLD_INSERT_LIBRARIES with D3DM_SUPPORT_DXR=0 and D3DM_ENABLE_METALFX=1 for UE5 SM6 Nanite on M1 GPUs (install from the Runtime tab)."
+                        : "Injects ue5-d3dmetal-apple7.dylib via DYLD_INSERT_LIBRARIES. Intended for Apple M1 (Apple7) GPUs; M2+ GPUs already have native 64-bit atomics.")
             }
 
             Section("FSR 4 & Frame Generation") {

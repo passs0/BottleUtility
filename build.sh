@@ -29,9 +29,9 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << 'EOF'
     <key>CFBundleDisplayName</key>
     <string>Bottle Utility</string>
     <key>CFBundleVersion</key>
-    <string>2.9.0</string>
+    <string>2.10.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.9.0</string>
+    <string>2.10.0</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleIconFile</key>
@@ -88,7 +88,8 @@ swiftc -Osize \
     Sources/*.swift \
     -o "${APP_BUNDLE}/Contents/MacOS/${EXECUTABLE_NAME}" \
     -framework SwiftUI \
-    -framework AppKit
+    -framework AppKit \
+    -framework Metal
 
 strip -rSTx "${APP_BUNDLE}/Contents/MacOS/${EXECUTABLE_NAME}"
 
