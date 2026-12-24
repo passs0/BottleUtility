@@ -2479,7 +2479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func checkForUpdates() {
         let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
-        guard let apiURL = URL(string: "https://api.github.com/repos/passs0/BottleUtility/releases/latest") else { return }
+        guard let apiURL = URL(string: "https://api.github.com/repos/passs0/bottle-utility/releases/latest") else { return }
         Task { @MainActor in
             var req = URLRequest(url: apiURL, timeoutInterval: 10)
             req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")

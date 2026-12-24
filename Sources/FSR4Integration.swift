@@ -195,7 +195,7 @@ enum FSR4Integration {
         stage: URL,
         log: @escaping (String) async -> Void
     ) async throws {
-        let appRepo = "passs0/BottleUtility"
+        let appRepo = "passs0/bottle-utility"
         await log("No local Xcode Metal Toolchain — checking private GitHub Actions ANR artifact...")
 
         func latestSuccessfulRunID() -> String? {

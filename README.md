@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/passs0/BottleUtility/releases/latest"><img src="https://img.shields.io/github/v/release/passs0/BottleUtility?label=Latest%20Release&color=007AFF" alt="Latest Release" /></a>
+  <a href="https://github.com/passs0/bottle-utility/releases/latest"><img src="https://img.shields.io/github/v/release/passs0/bottle-utility?label=Latest%20Release&color=007AFF" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/macOS-13.0%2B%20%7C%20Apple%20Silicon-black?logo=apple" alt="macOS 13.0+" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License" /></a>
 </p>
@@ -52,16 +52,16 @@ Game-specific fix scripts live separately in [`Addons/`](Addons/) rather than in
 
 - **Resident Evil Requiem (RE9):**
   ```zsh
-  tmp=$(mktemp -d) && curl -fsSL https://github.com/passs0/BottleUtility/archive/refs/heads/main.tar.gz | tar -xz -C "$tmp" --strip-components=3 BottleUtility-main/Addons/RE9-CrossOver-Fix && zsh "$tmp/install.sh" && rm -rf "$tmp"
+  tmp=$(mktemp -d) && curl -fsSL https://github.com/passs0/bottle-utility/archive/refs/heads/main.tar.gz | tar -xz -C "$tmp" --strip-components=3 bottle-utility-main/Addons/RE9-CrossOver-Fix && zsh "$tmp/install.sh" && rm -rf "$tmp"
   ```
 - **Silent Hill 2 Remake (GOG):**
   ```zsh
-  tmp=$(mktemp -d) && curl -fsSL https://github.com/passs0/BottleUtility/archive/refs/heads/main.tar.gz | tar -xz -C "$tmp" --strip-components=3 BottleUtility-main/Addons/SH2R-CrossOver-Fix && zsh "$tmp/install.sh" && rm -rf "$tmp"
+  tmp=$(mktemp -d) && curl -fsSL https://github.com/passs0/bottle-utility/archive/refs/heads/main.tar.gz | tar -xz -C "$tmp" --strip-components=3 bottle-utility-main/Addons/SH2R-CrossOver-Fix && zsh "$tmp/install.sh" && rm -rf "$tmp"
   ```
 
 ## Install
 
-Download **`BottleUtility-v2.10.0.dmg`** from [Releases](https://github.com/passs0/BottleUtility/releases/latest) and drag `Bottle Utility.app` to `/Applications`.
+Download **`BottleUtility-v2.10.0.dmg`** from [Releases](https://github.com/passs0/bottle-utility/releases/latest) and drag `Bottle Utility.app` to `/Applications`.
 
 If Gatekeeper blocks the first launch:
 ```zsh
@@ -70,7 +70,7 @@ xattr -cr "/Applications/Bottle Utility.app"
 
 Or build from source:
 ```zsh
-git clone https://github.com/passs0/BottleUtility.git && cd BottleUtility
+git clone https://github.com/passs0/bottle-utility.git && cd bottle-utility
 ./build.sh
 cp -R "build/Bottle Utility.app" /Applications/
 ```
