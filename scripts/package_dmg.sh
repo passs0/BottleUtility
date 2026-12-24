@@ -6,7 +6,7 @@ cd "$SCRIPT_DIR"
 
 APP_NAME="Bottle Utility"
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/$APP_NAME.app/Contents/Info.plist" 2>/dev/null || awk -F'"' '/^VERSION=/{print $2; exit}' "$SCRIPT_DIR/build.sh" 2>/dev/null || echo "2.10.0")
-DMG_NAME="BottleUtility-v${VERSION}.dmg"
+DMG_NAME="bottle-utility-v${VERSION}.dmg"
 STAGING_DIR="/tmp/bottleutility_dmg_staging"
 RW_DMG="/tmp/bottleutility_rw.dmg"
 

@@ -61,7 +61,7 @@ Game-specific fix scripts live separately in [`Addons/`](Addons/) rather than in
 
 ## Install
 
-Download **`BottleUtility-v2.10.0.dmg`** from [Releases](https://github.com/passs0/bottle-utility/releases/latest) and drag `Bottle Utility.app` to `/Applications`.
+Download **`bottle-utility-v2.9.0.dmg`** from [Releases](https://github.com/passs0/bottle-utility/releases/latest) and drag `Bottle Utility.app` to `/Applications`.
 
 If Gatekeeper blocks the first launch:
 ```zsh
