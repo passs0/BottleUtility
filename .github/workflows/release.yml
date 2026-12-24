@@ -46,7 +46,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF#refs/tags/v}"
           else
-            BASE_VER=$(awk -F'"' '/^VERSION=/{print $2; exit}' build.sh 2>/dev/null || echo "2.10.0")
+            BASE_VER=$(awk -F'"' '/^VERSION=/{print $2; exit}' build.sh 2>/dev/null || echo "2.11.0")
             VERSION="${BASE_VER}-${GITHUB_SHA::7}"
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"

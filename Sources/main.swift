@@ -265,18 +265,18 @@ final class BottleUtilityViewModel: ObservableObject {
     @Published var updateDXVK = true
     @Published var updateFSR4 = FSR4Integration.isSupportedMacOS
     @Published var updateANR = FSR4Integration.isSupportedMacOS
-    @Published var updateMoltenVK = false
-    @Published var updateAudioFollow = false
-    @Published var updateUE5Apple7 = false
+    @Published var updateMoltenVK = true
+    @Published var updateAudioFollow = true
+    @Published var updateUE5Apple7 = BottlePluginIntegration.isApple7GPU
     @Published var enableAVXAndMSync = true
 
     // Optimization options
     @Published var toggleMetalHUD = false
-    @Published var toggleNvidiaSpoof = false
+    @Published var toggleNvidiaSpoof = true
     @Published var toggleGameMode = true
     @Published var toggleFullscreenCursorLock = false
     @Published var toggleDecoupledMoltenVK = false
-    @Published var toggleDXMTAsyncPresent = false
+    @Published var toggleDXMTAsyncPresent = true
     @Published var toggleAudioFollow = false
     @Published var toggleUE5Apple7 = false
     @Published var toggleFSR4Panel = false
@@ -756,10 +756,15 @@ final class BottleUtilityViewModel: ObservableObject {
                 next.dxvkVersion = "Missing"
             }
 
-            let wineGstPath = "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix/winegstreamer.so"
-            if let data = try? Data(contentsOf: URL(fileURLWithPath: wineGstPath)),
-               let needle = "GStreamer.framework/Versions/Current/lib".data(using: .utf8) {
-                next.hasRpath = data.range(of: needle) != nil
+            let wineGstPaths = [
+                "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix/winegstreamer.so",
+                "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib/wine/aarch64-unix/winegstreamer.so"
+            ].filter { fm.fileExists(atPath: $0) }
+            if !wineGstPaths.isEmpty, let needle = "GStreamer.framework/Versions/Current/lib".data(using: .utf8) {
+                next.hasRpath = wineGstPaths.allSatisfy { path in
+                    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return false }
+                    return data.range(of: needle) != nil
+                }
             }
 
             let gptkSubdir = appleGptkSubdir(for: cxAppPath)
@@ -798,9 +803,14 @@ final class BottleUtilityViewModel: ObservableObject {
 
         // Calculate cache sizes
         var totalCache: Int64 = 0
-        let gstRegistry = ("~/Library/Application Support/CrossOver/gstreamer-1.0-registry.x86_64.bin" as NSString).expandingTildeInPath
-        if let attr = try? fm.attributesOfItem(atPath: gstRegistry), let sz = attr[.size] as? Int64 {
-            totalCache += sz
+        let cxSupportDir = ("~/Library/Application Support/CrossOver" as NSString).expandingTildeInPath
+        if let entries = try? fm.contentsOfDirectory(atPath: cxSupportDir) {
+            for entry in entries where entry.hasPrefix("gstreamer-1.0-registry.") && entry.hasSuffix(".bin") {
+                let path = (cxSupportDir as NSString).appendingPathComponent(entry)
+                if let attr = try? fm.attributesOfItem(atPath: path), let sz = attr[.size] as? Int64 {
+                    totalCache += sz
+                }
+            }
         }
 
         // Check /var/folders for d3dm caches
@@ -884,17 +894,24 @@ final class BottleUtilityViewModel: ObservableObject {
                 } else {
                     await self.log("Resolving latest GStreamer build from Sikarugir-App/gstreamer...")
                     let release = try? await self.fetchLatestGitHubRelease(repo: "Sikarugir-App/gstreamer")
-                    let tag = release?.tagName ?? "1.28.1"
-                    let gstURL = release?.assets.first(where: { $0.name.hasSuffix("-x86_64.tar.xz") })?.browserDownloadURL
-                        ?? URL(string: "https://github.com/Sikarugir-App/gstreamer/releases/download/\(tag)/gstreamer-1.0-\(tag)-x86_64.tar.xz")!
-
+                    let tag = release?.tagName ?? "1.28.9"
                     let runtimeDir = sharedSupport.appendingPathComponent(runtimeSubdir, isDirectory: true)
-                    let wineGstURL = sharedSupport.appendingPathComponent("lib/wine/x86_64-unix/winegstreamer.so")
+                    let x64GstURL = sharedSupport.appendingPathComponent("lib/wine/x86_64-unix/winegstreamer.so")
+                    let arm64GstURL = sharedSupport.appendingPathComponent("lib/wine/aarch64-unix/winegstreamer.so")
+                    let hasArm64Gst = fm.fileExists(atPath: arm64GstURL.path)
+                    let preferredSuffix = hasArm64Gst ? "-universal.tar.xz" : "-x86_64.tar.xz"
+                    let gstURL = release?.assets.first(where: { $0.name.hasSuffix(preferredSuffix) })?.browserDownloadURL
+                        ?? release?.assets.first(where: { $0.name.hasSuffix("-x86_64.tar.xz") })?.browserDownloadURL
+                        ?? URL(string: "https://github.com/Sikarugir-App/gstreamer/releases/download/\(tag)/gstreamer-1.0-\(tag)\(preferredSuffix)")!
+
                     let gstBackupDir = URL(fileURLWithPath: Self.componentBackupDir(for: cxPath, component: "gstreamer"), isDirectory: true)
                     if !fm.fileExists(atPath: gstBackupDir.path) {
                         try fm.createDirectory(at: gstBackupDir, withIntermediateDirectories: true)
-                        if fm.fileExists(atPath: wineGstURL.path) {
-                            try Self.runTool("/usr/bin/ditto", arguments: [wineGstURL.path, gstBackupDir.appendingPathComponent("winegstreamer.so").path])
+                        if fm.fileExists(atPath: x64GstURL.path) {
+                            try Self.runTool("/usr/bin/ditto", arguments: [x64GstURL.path, gstBackupDir.appendingPathComponent("winegstreamer.so").path])
+                        }
+                        if hasArm64Gst {
+                            try Self.runTool("/usr/bin/ditto", arguments: [arm64GstURL.path, gstBackupDir.appendingPathComponent("winegstreamer-aarch64.so").path])
                         }
                         let existingFw = runtimeDir.appendingPathComponent("GStreamer.framework")
                         if fm.fileExists(atPath: existingFw.path) {
@@ -902,7 +919,7 @@ final class BottleUtilityViewModel: ObservableObject {
                         }
                     }
 
-                    await self.log("Downloading & extracting GStreamer \(tag) (with FFmpeg/libav) into \(runtimeSubdir)...")
+                    await self.log("Downloading & extracting GStreamer \(tag) (\(hasArm64Gst ? "universal" : "x86_64"), with FFmpeg/libav) into \(runtimeSubdir)...")
                     let archiveURL = tempRoot.appendingPathComponent("gstreamer.tar.xz")
                     try await self.downloadFile(from: gstURL, to: archiveURL)
 
@@ -931,14 +948,16 @@ final class BottleUtilityViewModel: ObservableObject {
                     try fm.createSymbolicLink(atPath: pluginsLink.path, withDestinationPath: "GStreamer.framework/Versions/Current/lib/gstreamer-1.0")
 
                     await self.log("Linking winegstreamer.so to GStreamer.framework...")
-                    let otoolRes = try Self.runTool("/usr/bin/otool", arguments: ["-l", wineGstURL.path])
-                    if !otoolRes.output.contains("GStreamer.framework/Versions/Current/lib") {
-                        try Self.runTool(
-                            "/usr/bin/install_name_tool",
-                            arguments: ["-add_rpath", "@loader_path/../../../\(runtimeSubdir)/GStreamer.framework/Versions/Current/lib", wineGstURL.path]
-                        )
-                    } else {
-                        await self.log("winegstreamer.so rpath already configured.")
+                    for (archLabel, soURL) in [("x86_64", x64GstURL), ("aarch64", arm64GstURL)] where fm.fileExists(atPath: soURL.path) {
+                        let otoolRes = try Self.runTool("/usr/bin/otool", arguments: ["-l", soURL.path])
+                        if !otoolRes.output.contains("GStreamer.framework/Versions/Current/lib") {
+                            try Self.runTool(
+                                "/usr/bin/install_name_tool",
+                                arguments: ["-add_rpath", "@loader_path/../../../\(runtimeSubdir)/GStreamer.framework/Versions/Current/lib", soURL.path]
+                            )
+                        } else {
+                            await self.log("\(archLabel) winegstreamer.so rpath already configured.")
+                        }
                     }
                     didModifyBundle = true
                 }
@@ -1299,6 +1318,12 @@ final class BottleUtilityViewModel: ObservableObject {
         if fm.fileExists(atPath: backedSo.path) {
             try? fm.removeItem(at: targetSo)
             try Self.runTool("/usr/bin/ditto", arguments: [backedSo.path, targetSo.path])
+        }
+        let backedArm64So = backupURL.appendingPathComponent("winegstreamer-aarch64.so")
+        let targetArm64So = sharedSupport.appendingPathComponent("lib/wine/aarch64-unix/winegstreamer.so")
+        if fm.fileExists(atPath: backedArm64So.path) {
+            try? fm.removeItem(at: targetArm64So)
+            try Self.runTool("/usr/bin/ditto", arguments: [backedArm64So.path, targetArm64So.path])
         }
         try? fm.removeItem(at: backupURL)
     }
@@ -1939,9 +1964,14 @@ final class BottleUtilityViewModel: ObservableObject {
     }
 
     nonisolated static func purgeGStreamerRegistry() {
-        let gstRegistry = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/CrossOver/gstreamer-1.0-registry.x86_64.bin")
-        try? FileManager.default.removeItem(at: gstRegistry)
+        let fm = FileManager.default
+        let cxSupportDir = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/CrossOver", isDirectory: true)
+        if let entries = try? fm.contentsOfDirectory(at: cxSupportDir, includingPropertiesForKeys: nil) {
+            for entry in entries where entry.lastPathComponent.hasPrefix("gstreamer-1.0-registry.") && entry.pathExtension == "bin" {
+                try? fm.removeItem(at: entry)
+            }
+        }
     }
 
     nonisolated static func purgeD3DCaches() {
@@ -2011,7 +2041,7 @@ final class BottleUtilityViewModel: ObservableObject {
 // MARK: - Main Content View
 
 private enum UndoAction: String, Identifiable {
-    case dxmt, dxvk, gstreamer, fsr4, anr, d3dmetal, all
+    case dxmt, dxvk, gstreamer, fsr4, anr, moltenvk, d3dmetal, all
 
     var id: String { rawValue }
 
@@ -2022,6 +2052,7 @@ private enum UndoAction: String, Identifiable {
         case .gstreamer: return "Undo GStreamer + FFmpeg Patch?"
         case .fsr4: return "Undo FSR 4 (FSR4Mac) Patch?"
         case .anr: return "Undo ANR Frame Generation?"
+        case .moltenvk: return "Remove HedgehogWSI MoltenVK?"
         case .d3dmetal: return "Restore Stock Apple D3DMetal?"
         case .all: return "Undo All Bottle Utility Patches?"
         }
@@ -2038,6 +2069,7 @@ private enum UndoAction: String, Identifiable {
         case .gstreamer: return "Restores the backed-up stock GStreamer runtime and winegstreamer.so in \(crossOverName)."
         case .fsr4: return "Restores the original D3DMetal binary in \(crossOverName) and removes FSR4_* keys from your bottles."
         case .anr: return "Removes the compiled ANR Frame Generation runtime and clears FSR4_FG from your bottles."
+        case .moltenvk: return "Removes the managed HedgehogWSI libMoltenVK.dylib and disables Decoupled MoltenVK in your bottles."
         case .d3dmetal: return "Replaces the custom GPTK runtime in \(crossOverName) with your backed-up stock D3DMetal (\(d3dMetalBackupVersion)) and clears D3DMetal shader caches."
         case .all: return "Restores backed-up stock DXMT, DXVK, GStreamer, and D3DMetal in \(crossOverName), and removes FSR 4, ANR, HedgehogWSI MoltenVK, Follow Mac Sound Output, and UE5 Apple7 runtimes."
         }
@@ -2061,7 +2093,7 @@ struct ContentView: View {
                 .navigationTitle(vm.activeTab.rawValue)
                 .navigationSubtitle("\(vm.selectedCrossOverName) • v\(vm.status.versionString) • \(vm.status.bottleCount) Bottle\(vm.status.bottleCount == 1 ? "" : "s")")
         }
-        .frame(minWidth: 740, idealWidth: 800, minHeight: 880, idealHeight: 900)
+        .frame(minWidth: 720, idealWidth: 760, minHeight: 740, idealHeight: 780)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if vm.installedCrossOvers.count > 1 {
@@ -2128,6 +2160,7 @@ struct ContentView: View {
                 case .gstreamer: vm.restoreGStreamer()
                 case .fsr4: vm.restoreFSR4()
                 case .anr: vm.removeANR()
+                case .moltenvk: vm.removeMoltenVK()
                 case .d3dmetal: vm.restoreD3DMetal()
                 case .all: vm.undoAllPatches()
                 }
@@ -2155,105 +2188,138 @@ struct ContentView: View {
     }
 
     private func statusBadge(text: String, ok: Bool) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .font(.caption)
                 .foregroundStyle(ok ? .green : .orange)
             Text(text)
+                .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(.quaternary.opacity(0.6), in: Capsule())
+    }
+
+    private func patchRow(
+        _ title: String,
+        subtitle: String,
+        statusText: String,
+        ok: Bool,
+        isOn: Binding<Bool>,
+        disabled: Bool = false,
+        undoAction: UndoAction? = nil,
+        help: String? = nil
+    ) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            statusBadge(text: statusText, ok: ok)
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(vm.isBusy || disabled)
+        }
+        .help(help ?? subtitle)
+        .contextMenu {
+            if let undoAction {
+                Button(undoAction.title.replacingOccurrences(of: "?", with: "…"), role: .destructive) {
+                    pendingUndo = undoAction
+                }
+                .disabled(vm.isBusy || !vm.status.crossoverExists)
+            }
         }
     }
 
     private var patcherView: some View {
         Form {
             Section {
-                LabeledContent("Apple D3DMetal") {
-                    statusBadge(text: vm.status.d3dMetalVersion, ok: vm.status.hasD3DMetal)
-                }
-                LabeledContent("DXMT (DirectX 11 to Metal)") {
-                    statusBadge(text: vm.status.dxmtVersion, ok: vm.status.isDXMTUpToDate)
-                }
-                LabeledContent("DXVK-macOS (DirectX 10/11)") {
-                    statusBadge(text: vm.status.dxvkVersion, ok: vm.status.isDXVKUpToDate)
-                }
-                LabeledContent("GStreamer + FFmpeg") {
-                    statusBadge(text: vm.status.gstreamerVersion, ok: vm.status.isGStreamerUpToDate)
-                }
-                LabeledContent("winegstreamer.so Link") {
-                    statusBadge(text: vm.status.hasRpath ? "Linked" : "Unpatched", ok: vm.status.hasRpath)
-                }
-                LabeledContent("FSR 4 (FSR4Mac)") {
-                    statusBadge(text: vm.status.fsr4Version, ok: vm.status.isFSR4UpToDate)
-                }
-                LabeledContent("ANR Frame Gen") {
-                    statusBadge(text: vm.status.hasANRRuntime ? "Installed" : "Not Installed", ok: vm.status.hasANRRuntime)
-                }
-                LabeledContent("HedgehogWSI MoltenVK") {
-                    statusBadge(text: vm.status.moltenVKVersion, ok: vm.status.isMoltenVKUpToDate)
-                }
-                LabeledContent("Follow Mac Sound Output") {
-                    statusBadge(text: vm.status.audioFollowVersion, ok: vm.status.isAudioFollowUpToDate)
-                }
-                LabeledContent("UE5 Nanite Apple7 (M1)") {
-                    statusBadge(text: vm.status.ue5Apple7Version, ok: vm.status.isUE5Apple7UpToDate)
-                }
+                patchRow(
+                    "DXMT",
+                    subtitle: "DirectX 11 to Metal",
+                    statusText: vm.status.dxmtVersion,
+                    ok: vm.status.isDXMTUpToDate,
+                    isOn: $vm.updateDXMT,
+                    undoAction: vm.status.hasDXMTBackup ? .dxmt : nil
+                )
+                patchRow(
+                    "DXVK-macOS",
+                    subtitle: "DirectX 10 / 11 to Vulkan",
+                    statusText: vm.status.dxvkVersion,
+                    ok: vm.status.isDXVKUpToDate,
+                    isOn: $vm.updateDXVK,
+                    undoAction: vm.status.hasDXVKBackup ? .dxvk : nil
+                )
+                patchRow(
+                    "GStreamer + FFmpeg",
+                    subtitle: "winegstreamer.so: \(vm.status.hasRpath ? "Linked" : "Unpatched")",
+                    statusText: vm.status.gstreamerVersion,
+                    ok: vm.status.isGStreamerUpToDate && vm.status.hasRpath,
+                    isOn: $vm.updateGStreamer,
+                    undoAction: vm.status.hasGStreamerBackup ? .gstreamer : nil
+                )
             } header: {
                 HStack {
-                    Text("\(vm.selectedCrossOverName) Runtime")
+                    Text("\(vm.selectedCrossOverName) Core Runtime")
                     Spacer()
-                    Text(vm.status.runtimeStatusText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    statusBadge(text: vm.status.runtimeStatusText, ok: vm.status.isReady)
                 }
             }
 
-            Section("Patch Options") {
-                Toggle("Latest DXMT Builtin Release", isOn: $vm.updateDXMT)
-                    .disabled(vm.isBusy)
-                Toggle("Latest DXVK-macOS", isOn: $vm.updateDXVK)
-                    .disabled(vm.isBusy)
-                Toggle("Full GStreamer + FFmpeg Runtime", isOn: $vm.updateGStreamer)
-                    .disabled(vm.isBusy)
-                Toggle("FSR 4 Support (FSR4Mac)", isOn: $vm.updateFSR4)
-                    .disabled(vm.isBusy || !FSR4Integration.isSupportedMacOS)
-                    .help("Downloads pikandchute/fsr4-native-macos, patches D3DMetal.framework, and enables DLSS-to-FSR4 upscaling in bottles (requires macOS 26+).")
-                Toggle("ANR Frame Gen Runtime (2×/3×)", isOn: $vm.updateANR)
-                    .disabled(vm.isBusy || !FSR4Integration.isSupportedMacOS)
-                    .help("Downloads and compiles the ANR FG-V.B20 Metal runtime into Application Support/fsr4-native-macos/ANR (requires macOS 26+, Xcode Metal Toolchain, spirv-cross, and zstd).")
-                Toggle("HedgehogWSI MoltenVK (Decoupled)", isOn: $vm.updateMoltenVK)
-                    .disabled(vm.isBusy)
-                    .help("Downloads and SHA-256 verifies the latest universal libMoltenVK.dylib from masterhej/HedgehogWSI into Application Support/BottleUtility and enables Decoupled MoltenVK in bottles (VSync-off Vulkan/DX9/DXVK).")
-                Toggle("Follow Mac Sound Output (NotProton Audio)", isOn: $vm.updateAudioFollow)
-                    .disabled(vm.isBusy)
-                    .help("Downloads and SHA-256 verifies NotProtonAudio.dylib from woahitsraj/notproton-audio into Application Support/BottleUtility so Wine CoreAudio follows macOS Control Center output changes under Rosetta.")
-                Toggle("UE5 Nanite Apple7 (M1) Bridge", isOn: $vm.updateUE5Apple7)
-                    .disabled(vm.isBusy)
-                    .help(BottlePluginIntegration.isApple7GPU
+            Section("Graphics & System Extensions") {
+                patchRow(
+                    "FSR 4 (FSR4Mac)",
+                    subtitle: "DLSS-to-FSR4 upscaling (macOS 26+)",
+                    statusText: vm.status.fsr4Version,
+                    ok: vm.status.isFSR4UpToDate,
+                    isOn: $vm.updateFSR4,
+                    disabled: !FSR4Integration.isSupportedMacOS,
+                    undoAction: vm.status.hasFSR4 ? .fsr4 : nil,
+                    help: "Downloads pikandchute/fsr4-native-macos, patches D3DMetal.framework, and enables DLSS-to-FSR4 upscaling in bottles (requires macOS 26+)."
+                )
+                patchRow(
+                    "ANR Frame Gen (2×/3×)",
+                    subtitle: "Metal frame generation runtime (macOS 26+)",
+                    statusText: vm.status.hasANRRuntime ? "Installed" : "Not Installed",
+                    ok: vm.status.hasANRRuntime,
+                    isOn: $vm.updateANR,
+                    disabled: !FSR4Integration.isSupportedMacOS,
+                    undoAction: vm.status.hasANRRuntime ? .anr : nil,
+                    help: "Downloads and compiles the ANR FG-V.B20 Metal runtime into Application Support/fsr4-native-macos/ANR (requires macOS 26+, Xcode Metal Toolchain, spirv-cross, and zstd)."
+                )
+                patchRow(
+                    "HedgehogWSI MoltenVK",
+                    subtitle: "Decoupled VSync-off Vulkan / DX9 / DXVK",
+                    statusText: vm.status.moltenVKVersion,
+                    ok: vm.status.isMoltenVKUpToDate,
+                    isOn: $vm.updateMoltenVK,
+                    undoAction: vm.status.hasPatchedMoltenVK ? .moltenvk : nil,
+                    help: "Downloads and SHA-256 verifies the latest universal libMoltenVK.dylib from masterhej/HedgehogWSI into Application Support/BottleUtility and enables Decoupled MoltenVK in bottles (VSync-off Vulkan/DX9/DXVK)."
+                )
+                patchRow(
+                    "Follow Mac Sound Output",
+                    subtitle: "NotProton Audio CoreAudio routing",
+                    statusText: vm.status.audioFollowVersion,
+                    ok: vm.status.isAudioFollowUpToDate,
+                    isOn: $vm.updateAudioFollow,
+                    help: "Downloads and SHA-256 verifies NotProtonAudio.dylib from woahitsraj/notproton-audio into Application Support/BottleUtility so Wine CoreAudio follows macOS Control Center output changes under Rosetta."
+                )
+                patchRow(
+                    "UE5 Nanite Apple7 (M1)",
+                    subtitle: "SM6 64-bit atomics bridge for Apple M1",
+                    statusText: vm.status.ue5Apple7Version,
+                    ok: vm.status.isUE5Apple7UpToDate,
+                    isOn: $vm.updateUE5Apple7,
+                    help: BottlePluginIntegration.isApple7GPU
                         ? "Downloads ue5-d3dmetal-apple7.dylib from MRFOX1230/ue5-d3dmetal-apple7 into Application Support/BottleUtility to enable UE5 SM6 Nanite on Apple M1 (Apple7) GPUs."
-                        : "Downloads ue5-d3dmetal-apple7.dylib from MRFOX1230/ue5-d3dmetal-apple7. Intended for Apple M1 (Apple7) GPUs; M2+ GPUs already have native 64-bit atomics.")
-                Toggle("MSync + Rosetta 2 AVX", isOn: $vm.enableAVXAndMSync)
-                    .disabled(vm.isBusy)
-
-                HStack {
-                    if vm.status.hasAnyUndoablePatch {
-                        Button("Undo All Patches…", role: .destructive) {
-                            pendingUndo = .all
-                        }
-                        .disabled(vm.isBusy || !vm.status.crossoverExists)
-                    }
-                    Spacer()
-                    Button(action: { vm.runPatch() }) {
-                        HStack(spacing: 6) {
-                            if vm.isBusy {
-                                ProgressView().controlSize(.small)
-                            }
-                            Text(vm.isBusy ? "Patching…" : (vm.status.isReady ? (vm.status.hasUpdatesAvailable ? "Apply Updates" : "Re-Apply Patches") : "Patch \(vm.selectedCrossOverName)"))
-                        }
-                        .padding(.horizontal, 8)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
-                    .disabled(vm.isBusy || !vm.status.crossoverExists)
-                }
+                        : "Downloads ue5-d3dmetal-apple7.dylib from MRFOX1230/ue5-d3dmetal-apple7. Intended for Apple M1 (Apple7) GPUs; M2+ GPUs already have native 64-bit atomics."
+                )
             }
 
             Section {
@@ -2283,7 +2349,60 @@ struct ContentView: View {
                     }
                 }
             } header: {
-                Text("Apple D3DMetal (GPTK)")
+                HStack {
+                    Text("Apple D3DMetal (GPTK)")
+                    Spacer()
+                    statusBadge(text: vm.status.d3dMetalVersion, ok: vm.status.hasD3DMetal)
+                }
+            }
+
+            Section {
+                HStack {
+                    if vm.status.hasAnyUndoablePatch {
+                        Menu("Undo…") {
+                            Button("Undo All Patches…", role: .destructive) {
+                                pendingUndo = .all
+                            }
+                            Divider()
+                            if vm.status.hasDXMTBackup {
+                                Button("Restore Stock DXMT…") { pendingUndo = .dxmt }
+                            }
+                            if vm.status.hasDXVKBackup {
+                                Button("Restore Stock DXVK…") { pendingUndo = .dxvk }
+                            }
+                            if vm.status.hasGStreamerBackup {
+                                Button("Restore Stock GStreamer…") { pendingUndo = .gstreamer }
+                            }
+                            if vm.status.hasFSR4 {
+                                Button("Remove FSR 4 (FSR4Mac)…") { pendingUndo = .fsr4 }
+                            }
+                            if vm.status.hasANRRuntime {
+                                Button("Remove ANR Frame Gen…") { pendingUndo = .anr }
+                            }
+                            if vm.status.hasPatchedMoltenVK {
+                                Button("Remove HedgehogWSI MoltenVK…") { pendingUndo = .moltenvk }
+                            }
+                            if vm.status.hasD3DMetalBackup {
+                                Button("Restore Stock D3DMetal…") { pendingUndo = .d3dmetal }
+                            }
+                        }
+                        .fixedSize()
+                        .disabled(vm.isBusy || !vm.status.crossoverExists)
+                    }
+                    Spacer()
+                    Button(action: { vm.runPatch() }) {
+                        HStack(spacing: 6) {
+                            if vm.isBusy {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(vm.isBusy ? "Patching…" : (vm.status.isReady ? (vm.status.hasUpdatesAvailable ? "Apply Updates" : "Re-Apply Patches") : "Patch \(vm.selectedCrossOverName)"))
+                        }
+                        .padding(.horizontal, 8)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    .disabled(vm.isBusy || !vm.status.crossoverExists)
+                }
             }
         }
         .formStyle(.grouped)
@@ -2291,35 +2410,24 @@ struct ContentView: View {
 
     private var optimizationsView: some View {
         Form {
-            Section("Graphics & System Integration") {
-                Toggle("Apple Metal Performance HUD", isOn: $vm.toggleMetalHUD)
-                    .disabled(vm.isBusy)
-                Toggle("D3DMetal NVIDIA RTX Spoofing", isOn: $vm.toggleNvidiaSpoof)
-                    .disabled(vm.isBusy)
+            Section("System & Display") {
                 Toggle("macOS Game Mode", isOn: $vm.toggleGameMode)
                     .disabled(vm.isBusy)
                 Toggle("MSync + Rosetta 2 AVX", isOn: $vm.enableAVXAndMSync)
                     .disabled(vm.isBusy)
-                Toggle("Fullscreen Cursor Lock", isOn: $vm.toggleFullscreenCursorLock)
+                Toggle("D3DMetal NVIDIA RTX Spoofing", isOn: $vm.toggleNvidiaSpoof)
                     .disabled(vm.isBusy)
-                    .help("Sets CaptureDisplaysForFullscreen=Y in existing bottles and new-bottle templates to stop the cursor from flashing in fullscreen games (keeps native Apple cursor; may block Cmd+Tab while fullscreen).")
-                Toggle("Decoupled MoltenVK (Vulkan / DX9 / DXVK)", isOn: $vm.toggleDecoupledMoltenVK)
-                    .disabled(vm.isBusy || !vm.status.hasPatchedMoltenVK)
-                    .help("Enables MVK_CONFIG_DECOUPLED_PRESENTATION=1 and CX_LIBVULKAN for VSync-off Vulkan, DX9, and DXVK bottles (install HedgehogWSI MoltenVK from the Runtime tab; VSync ON and D3DMetal/DXMT bottles are unaffected).")
                 Toggle("DXMT Async Presentation (VSync Off)", isOn: $vm.toggleDXMTAsyncPresent)
                     .disabled(vm.isBusy)
                     .help("Sets DXMT_ASYNC_PRESENT=1 in bottles to opt in to HedgehogWSI's decoupled latest-frame presenter when using a patched DXMT build (no-op on stock DXMT).")
-                Toggle("Follow Mac Sound Output", isOn: $vm.toggleAudioFollow)
-                    .disabled(vm.isBusy || !vm.status.hasAudioFollow)
-                    .help("Injects NotProtonAudio.dylib via DYLD_INSERT_LIBRARIES so Wine playback streams follow macOS Control Center output changes (Rosetta; install from the Runtime tab).")
-                Toggle("UE5 Nanite Apple7 (M1) Bridge", isOn: $vm.toggleUE5Apple7)
-                    .disabled(vm.isBusy || !vm.status.hasUE5Apple7)
-                    .help(BottlePluginIntegration.isApple7GPU
-                        ? "Injects ue5-d3dmetal-apple7.dylib via DYLD_INSERT_LIBRARIES with D3DM_SUPPORT_DXR=0 and D3DM_ENABLE_METALFX=1 for UE5 SM6 Nanite on M1 GPUs (install from the Runtime tab)."
-                        : "Injects ue5-d3dmetal-apple7.dylib via DYLD_INSERT_LIBRARIES. Intended for Apple M1 (Apple7) GPUs; M2+ GPUs already have native 64-bit atomics.")
+                Toggle("Fullscreen Cursor Lock", isOn: $vm.toggleFullscreenCursorLock)
+                    .disabled(vm.isBusy)
+                    .help("Sets CaptureDisplaysForFullscreen=Y in existing bottles and new-bottle templates to stop the cursor from flashing in fullscreen games (keeps native Apple cursor; may block Cmd+Tab while fullscreen).")
+                Toggle("Apple Metal Performance HUD", isOn: $vm.toggleMetalHUD)
+                    .disabled(vm.isBusy)
             }
 
-            Section("FSR 4 & Frame Generation") {
+            Section("FSR 4 Settings") {
                 Toggle("FSR 4 Overlay Panel", isOn: $vm.toggleFSR4Panel)
                     .disabled(vm.isBusy || !vm.status.hasFSR4)
                     .help("Launches FSR4 Panel.app alongside games to switch FSR 4 models, sharpness, and diagnostics (requires FSR 4 Support installed).")
@@ -2330,9 +2438,6 @@ struct ContentView: View {
                 }
                 .disabled(vm.isBusy || !vm.status.hasFSR4)
                 .help("Selects FSR4_PROFILE in CrossOver bottles (Full, Lite, or Reduced Grid / Lossy).")
-                Toggle("ANR Frame Gen (2×/3×)", isOn: $vm.toggleFSR4ANR)
-                    .disabled(vm.isBusy || !vm.status.hasFSR4 || !vm.status.hasANRRuntime)
-                    .help("Sets FSR4_FG=anr in bottles (requires FSR 4 Support and the ANR runtime installed from the Patcher tab).")
             }
         }
         .formStyle(.grouped)
