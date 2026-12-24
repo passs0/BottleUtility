@@ -46,19 +46,6 @@
 - Requires CrossOver (or CrossOver Preview) already installed.
 - Ad-hoc signed, not notarized with a Developer ID yet.
 
-## Standalone Game Fixes
-
-Game-specific fix scripts live separately in [`Addons/`](Addons/) rather than inside the app. Run them on demand in Terminal:
-
-- **Resident Evil Requiem (RE9):**
-  ```zsh
-  tmp=$(mktemp -d) && curl -fsSL https://github.com/passs0/bottle-utility/archive/refs/heads/main.tar.gz | tar -xz -C "$tmp" --strip-components=3 bottle-utility-main/Addons/RE9-CrossOver-Fix && zsh "$tmp/install.sh" && rm -rf "$tmp"
-  ```
-- **Silent Hill 2 Remake (GOG):**
-  ```zsh
-  tmp=$(mktemp -d) && curl -fsSL https://github.com/passs0/bottle-utility/archive/refs/heads/main.tar.gz | tar -xz -C "$tmp" --strip-components=3 bottle-utility-main/Addons/SH2R-CrossOver-Fix && zsh "$tmp/install.sh" && rm -rf "$tmp"
-  ```
-
 ## Install
 
 Download **`bottle-utility-v2.11.0.dmg`** from [Releases](https://github.com/passs0/bottle-utility/releases/latest) and drag `Bottle Utility.app` to `/Applications`.
