@@ -48,7 +48,7 @@
 
 ## Install
 
-Download **`bottle-utility-v2.11.0.dmg`** from [Releases](https://github.com/passs0/bottle-utility/releases/latest) and drag `Bottle Utility.app` to `/Applications`.
+Download **`bottle-utility-v2.12.0.dmg`** from [Releases](https://github.com/passs0/bottle-utility/releases/latest) and drag `Bottle Utility.app` to `/Applications`.
 
 If Gatekeeper blocks the first launch:
 ```zsh
