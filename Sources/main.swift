@@ -1449,6 +1449,12 @@ final class BottleUtilityViewModel: ObservableObject {
                 try Self.updateBottleMacDriverCaptureDisplays(at: userRegURL, enabled: enableCursorLock)
             }
 
+            if enableAudioFollow || enableUE5Apple7 || enableClamshellFix {
+                if try Self.ensureWineloaderAllowsDyldInsert(cxAppPath: cxPath) {
+                    await self.log("Updated \(cxName) wine loader signature (preserving entitlements) so DYLD_INSERT_LIBRARIES dylibs load...")
+                }
+            }
+
             let infUpdated = try Self.updateCrossOverInfCaptureDisplays(cxAppPath: cxPath, enabled: enableCursorLock)
             if infUpdated {
                 await self.log("\(enableCursorLock ? "Enabled" : "Disabled") Fullscreen Cursor Lock in \(cxName) new-bottle template...")
@@ -1977,6 +1983,25 @@ final class BottleUtilityViewModel: ObservableObject {
     nonisolated static func clearQuarantineAndSign(appPath: String, quarantineTarget: String? = nil) throws {
         try runTool("/usr/bin/xattr", arguments: ["-cr", quarantineTarget ?? appPath])
         try runTool("/usr/bin/codesign", arguments: ["--force", "--deep", "--sign", "-", appPath])
+    }
+
+    /// Strips Hardened Runtime from CrossOver's `wine` loader while preserving its entitlements,
+    /// so macOS `dyld` does not ignore `DYLD_INSERT_LIBRARIES` (`NotProtonAudio`, `ClamshellFix`, etc.).
+    nonisolated static func ensureWineloaderAllowsDyldInsert(cxAppPath: String) throws -> Bool {
+        let fm = FileManager.default
+        let winePaths = [
+            "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix/wine",
+            "\(cxAppPath)/Contents/SharedSupport/CrossOver/lib/wine/aarch64-unix/wine"
+        ]
+        var updated = false
+        for path in winePaths where fm.fileExists(atPath: path) {
+            let info = (try? runTool("/usr/bin/codesign", arguments: ["-dv", path]).output) ?? ""
+            if info.contains("flags=0x10000(runtime)") || info.contains("(runtime)") {
+                try runTool("/usr/bin/codesign", arguments: ["--force", "--sign", "-", "--preserve-metadata=entitlements", path])
+                updated = true
+            }
+        }
+        return updated
     }
 
     nonisolated static func purgeGStreamerRegistry() {
