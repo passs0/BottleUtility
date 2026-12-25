@@ -102,6 +102,17 @@ static NSScreen *swizzled_mainScreen(id self, SEL _cmd) {
     return [[NSScreen screens] firstObject];
 }
 
+// Guard IOGPUMetal4CommandQueue addResidencySet: against nil residency sets during display transitions
+static IMP orig_addResidencySet = NULL;
+
+static void swizzled_addResidencySet(id self, SEL _cmd, id residencySet) {
+    if (residencySet == nil) {
+        fprintf(stderr, "[ClamshellFix] Suppressed nil residencySet in -[IOGPUMetal4CommandQueue addResidencySet:]\n");
+        return;
+    }
+    ((void (*)(id, SEL, id))orig_addResidencySet)(self, _cmd, residencySet);
+}
+
 static void recover_offscreen_windows_if_clamshell(void) {
     if (!is_external_only_mode()) {
         return;
@@ -112,7 +123,7 @@ static void recover_offscreen_windows_if_clamshell(void) {
     }
     NSRect screenFrame = target.frame;
     for (NSWindow *win in [NSApp windows]) {
-        if (!win.isVisible) {
+        if (!win.isVisible || win.title.length == 0) {
             continue;
         }
         NSRect f = win.frame;
@@ -151,6 +162,13 @@ static void clamshell_fix_init(void) {
         method_setImplementation(m, (IMP)swizzled_mainScreen);
     }
 
+    Class mtl4Queue = NSClassFromString(@"IOGPUMetal4CommandQueue");
+    Method mRes = mtl4Queue ? class_getInstanceMethod(mtl4Queue, NSSelectorFromString(@"addResidencySet:")) : NULL;
+    if (mRes) {
+        orig_addResidencySet = method_getImplementation(mRes);
+        method_setImplementation(mRes, (IMP)swizzled_addResidencySet);
+    }
+
     dispatch_async(dispatch_get_main_queue(), ^{
         [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidChangeScreenParametersNotification
                                                           object:nil
@@ -164,5 +182,12 @@ static void clamshell_fix_init(void) {
                 recover_offscreen_windows_if_clamshell();
             });
         }];
+
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            recover_offscreen_windows_if_clamshell();
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            recover_offscreen_windows_if_clamshell();
+        });
     });
 }
