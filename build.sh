@@ -29,9 +29,9 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << 'EOF'
     <key>CFBundleDisplayName</key>
     <string>Bottle Utility</string>
     <key>CFBundleVersion</key>
-    <string>2.13.1</string>
+    <string>2.13.2</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.13.1</string>
+    <string>2.13.2</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleIconFile</key>

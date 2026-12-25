@@ -102,6 +102,46 @@ static NSScreen *swizzled_mainScreen(id self, SEL _cmd) {
     return [[NSScreen screens] firstObject];
 }
 
+static void recover_offscreen_windows_if_clamshell(void) {
+    if (!is_external_only_mode()) {
+        return;
+    }
+    NSScreen *target = [NSScreen mainScreen] ?: [[NSScreen screens] firstObject];
+    if (!target) {
+        return;
+    }
+    NSRect screenFrame = target.frame;
+    for (NSWindow *win in [NSApp windows]) {
+        if (!win.isVisible) {
+            continue;
+        }
+        NSRect f = win.frame;
+        if (f.size.width < 320 || f.size.height < 200) {
+            continue;
+        }
+        BOOL onAnyScreen = NO;
+        for (NSScreen *s in [NSScreen screens]) {
+            if (NSIntersectsRect(f, s.frame)) {
+                onAnyScreen = YES;
+                break;
+            }
+        }
+        if (!onAnyScreen) {
+            NSRect nextFrame = NSMakeRect(
+                screenFrame.origin.x + floor((screenFrame.size.width - f.size.width) * 0.5),
+                screenFrame.origin.y + floor((screenFrame.size.height - f.size.height) * 0.5),
+                f.size.width,
+                f.size.height
+            );
+            fprintf(stderr, "[ClamshellFix] Recovering off-screen window '%s' from (%.0f, %.0f) to (%.0f, %.0f)\n",
+                    win.title.UTF8String ?: "", f.origin.x, f.origin.y, nextFrame.origin.x, nextFrame.origin.y);
+            [win setFrame:nextFrame display:YES];
+            [win orderFrontRegardless];
+            [win makeKeyAndOrderFront:nil];
+        }
+    }
+}
+
 __attribute__((constructor))
 static void clamshell_fix_init(void) {
     Class screenMeta = object_getClass([NSScreen class]);
@@ -110,4 +150,19 @@ static void clamshell_fix_init(void) {
         orig_mainScreen = method_getImplementation(m);
         method_setImplementation(m, (IMP)swizzled_mainScreen);
     }
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(__unused NSNotification *note) {
+            recover_offscreen_windows_if_clamshell();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                recover_offscreen_windows_if_clamshell();
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                recover_offscreen_windows_if_clamshell();
+            });
+        }];
+    });
 }
