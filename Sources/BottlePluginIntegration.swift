@@ -17,7 +17,7 @@ enum BottlePluginIntegration {
 
     static let audioFollow = PluginSpec(
         id: "audio-follow",
-        displayName: "Follow Mac Sound Output",
+        displayName: "NotProton Audio",
         repo: "woahitsraj/notproton-audio",
         zipAssetName: "NotProton-Audio.zip",
         sha256AssetName: "NotProton-Audio.zip.sha256",
@@ -34,6 +34,26 @@ enum BottlePluginIntegration {
         dylibName: "ue5-d3dmetal-apple7.dylib",
         versionMarkerName: ".ue5_apple7_version"
     )
+
+    static let clamshellFixDylibName = "ClamshellFix.dylib"
+
+    static var clamshellFixDestURL: URL {
+        installRoot.appendingPathComponent(clamshellFixDylibName)
+    }
+
+    static func installBundledClamshellFix() throws {
+        guard let bundledURL = Bundle.main.url(forResource: "ClamshellFix", withExtension: "dylib") else {
+            throw BottleUtilityError.message("ClamshellFix.dylib is missing from the Bottle Utility app bundle.")
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at: installRoot, withIntermediateDirectories: true)
+        if fm.fileExists(atPath: clamshellFixDestURL.path) {
+            try fm.removeItem(at: clamshellFixDestURL)
+        }
+        try fm.copyItem(at: bundledURL, to: clamshellFixDestURL)
+        _ = try? BottleUtilityViewModel.runTool("/usr/bin/xattr", arguments: ["-c", clamshellFixDestURL.path])
+        _ = try? BottleUtilityViewModel.runTool("/usr/bin/codesign", arguments: ["--force", "--sign", "-", clamshellFixDestURL.path])
+    }
 
     static var installRoot: URL {
         FileManager.default.homeDirectoryForCurrentUser

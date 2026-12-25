@@ -42,6 +42,7 @@ struct ComponentStatus {
     var nvidiaSpoofEnabled: Bool = false
     var avxAndMsyncEnabled: Bool = false
     var fullscreenCursorLockEnabled: Bool = false
+    var clamshellFixEnabled: Bool = false
     var decoupledMoltenVKEnabled: Bool = false
     var dxmtAsyncPresentEnabled: Bool = false
     var hasPatchedMoltenVK: Bool = false
@@ -275,6 +276,7 @@ final class BottleUtilityViewModel: ObservableObject {
     @Published var toggleNvidiaSpoof = true
     @Published var toggleGameMode = true
     @Published var toggleFullscreenCursorLock = false
+    @Published var toggleClamshellFix = false
     @Published var toggleDecoupledMoltenVK = false
     @Published var toggleDXMTAsyncPresent = true
     @Published var toggleAudioFollow = false
@@ -362,6 +364,7 @@ final class BottleUtilityViewModel: ObservableObject {
                 self.toggleGameMode = immediate.gameModeEnabled
                 self.enableAVXAndMSync = immediate.avxAndMsyncEnabled
                 self.toggleFullscreenCursorLock = immediate.fullscreenCursorLockEnabled
+                self.toggleClamshellFix = immediate.clamshellFixEnabled
                 self.toggleDecoupledMoltenVK = immediate.decoupledMoltenVKEnabled
                 self.toggleDXMTAsyncPresent = immediate.dxmtAsyncPresentEnabled
                 self.toggleAudioFollow = immediate.audioFollowEnabled
@@ -429,6 +432,7 @@ final class BottleUtilityViewModel: ObservableObject {
                 self.toggleGameMode = next.gameModeEnabled
                 self.enableAVXAndMSync = next.avxAndMsyncEnabled
                 self.toggleFullscreenCursorLock = next.fullscreenCursorLockEnabled
+                self.toggleClamshellFix = next.clamshellFixEnabled
                 self.toggleDecoupledMoltenVK = next.decoupledMoltenVKEnabled
                 self.toggleDXMTAsyncPresent = next.dxmtAsyncPresentEnabled
                 self.toggleAudioFollow = next.audioFollowEnabled
@@ -620,6 +624,10 @@ final class BottleUtilityViewModel: ObservableObject {
                     }
                     if BottlePluginIntegration.bottleHasDyldLibrary(confContent: content, dylibPath: apple7DylibPath) {
                         next.ue5Apple7Enabled = true
+                    }
+                    let clamshellDylibPath = BottlePluginIntegration.clamshellFixDestURL.path
+                    if BottlePluginIntegration.bottleHasDyldLibrary(confContent: content, dylibPath: clamshellDylibPath) {
+                        next.clamshellFixEnabled = true
                     }
                 }
                 let userRegPath = "\(bottlesPath)/\(dir)/user.reg"
@@ -1097,7 +1105,7 @@ final class BottleUtilityViewModel: ObservableObject {
 
             if doAudioFollow {
                 if current.isAudioFollowUpToDate {
-                    await self.log("[Skip] Follow Mac Sound Output is already up to date (\(current.audioFollowVersion)).")
+                    await self.log("[Skip] NotProton Audio is already up to date (\(current.audioFollowVersion)).")
                 } else {
                     let spec = BottlePluginIntegration.audioFollow
                     await self.log("Resolving latest \(spec.displayName) release from \(spec.repo)...")
@@ -1247,7 +1255,7 @@ final class BottleUtilityViewModel: ObservableObject {
             }
             if BottlePluginIntegration.isInstalled(BottlePluginIntegration.audioFollow) {
                 try BottlePluginIntegration.remove(BottlePluginIntegration.audioFollow, bottlesPath: btlPath)
-                await self.log("Removed Follow Mac Sound Output plugin.")
+                await self.log("Removed NotProton Audio plugin.")
             }
             if BottlePluginIntegration.isInstalled(BottlePluginIntegration.ue5Apple7) {
                 try BottlePluginIntegration.remove(BottlePluginIntegration.ue5Apple7, bottlesPath: btlPath)
@@ -1334,6 +1342,7 @@ final class BottleUtilityViewModel: ObservableObject {
         let enableGM = toggleGameMode
         let enableAVX = enableAVXAndMSync
         let enableCursorLock = toggleFullscreenCursorLock
+        let enableClamshellFix = toggleClamshellFix
         let enableDecoupledMVK = toggleDecoupledMoltenVK
         let enableDXMTAsync = toggleDXMTAsyncPresent
         let enableAudioFollow = toggleAudioFollow
@@ -1403,6 +1412,7 @@ final class BottleUtilityViewModel: ObservableObject {
 
                 let audioPath = BottlePluginIntegration.dylibURL(for: BottlePluginIntegration.audioFollow).path
                 let apple7Path = BottlePluginIntegration.dylibURL(for: BottlePluginIntegration.ue5Apple7).path
+                let clamshellPath = BottlePluginIntegration.clamshellFixDestURL.path
                 var dyldAdd: [String] = []
                 var dyldRemove: [String] = []
                 if BottlePluginIntegration.isInstalled(BottlePluginIntegration.audioFollow) && enableAudioFollow {
@@ -1420,6 +1430,12 @@ final class BottleUtilityViewModel: ObservableObject {
                         try Self.updateBottleEnvVar(at: confURL, key: "D3DM_SUPPORT_DXR", value: nil)
                         try Self.updateBottleEnvVar(at: confURL, key: "D3DM_ENABLE_METALFX", value: nil)
                     }
+                }
+                if enableClamshellFix {
+                    try BottlePluginIntegration.installBundledClamshellFix()
+                    dyldAdd.append(clamshellPath)
+                } else {
+                    dyldRemove.append(clamshellPath)
                 }
                 try BottlePluginIntegration.updateBottleDyldInsertLibraries(at: confURL, adding: dyldAdd, removing: dyldRemove)
 
@@ -2071,7 +2087,7 @@ private enum UndoAction: String, Identifiable {
         case .anr: return "Removes the compiled ANR Frame Generation runtime and clears FSR4_FG from your bottles."
         case .moltenvk: return "Removes the managed HedgehogWSI libMoltenVK.dylib and disables Decoupled MoltenVK in your bottles."
         case .d3dmetal: return "Replaces the custom GPTK runtime in \(crossOverName) with your backed-up stock D3DMetal (\(d3dMetalBackupVersion)) and clears D3DMetal shader caches."
-        case .all: return "Restores backed-up stock DXMT, DXVK, GStreamer, and D3DMetal in \(crossOverName), and removes FSR 4, ANR, HedgehogWSI MoltenVK, Follow Mac Sound Output, and UE5 Apple7 runtimes."
+        case .all: return "Restores backed-up stock DXMT, DXVK, GStreamer, and D3DMetal in \(crossOverName), and removes FSR 4, ANR, HedgehogWSI MoltenVK, NotProton Audio, and UE5 Apple7 runtimes."
         }
     }
 }
@@ -2303,8 +2319,8 @@ struct ContentView: View {
                     help: "Downloads and SHA-256 verifies the latest universal libMoltenVK.dylib from masterhej/HedgehogWSI into Application Support/BottleUtility and enables Decoupled MoltenVK in bottles (VSync-off Vulkan/DX9/DXVK)."
                 )
                 patchRow(
-                    "Follow Mac Sound Output",
-                    subtitle: "NotProton Audio CoreAudio routing",
+                    "NotProton Audio",
+                    subtitle: "CoreAudio output routing",
                     statusText: vm.status.audioFollowVersion,
                     ok: vm.status.isAudioFollowUpToDate,
                     isOn: $vm.updateAudioFollow,
@@ -2425,6 +2441,19 @@ struct ContentView: View {
                     .help("Sets CaptureDisplaysForFullscreen=Y in existing bottles and new-bottle templates to stop the cursor from flashing in fullscreen games (keeps native Apple cursor; may block Cmd+Tab while fullscreen).")
                 Toggle("Apple Metal Performance HUD", isOn: $vm.toggleMetalHUD)
                     .disabled(vm.isBusy)
+                Toggle(isOn: $vm.toggleClamshellFix) {
+                    HStack(spacing: 6) {
+                        Text("Clamshell TV Display Fix")
+                        Text("BETA")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(.orange.opacity(0.15), in: Capsule())
+                    }
+                }
+                .disabled(vm.isBusy)
+                .help("Injects ClamshellFix.dylib into bottles to guard external TV mode-switching, 0 Hz VRR/HDMI refresh rates, fullscreen display capture, and transient nil screens during lid-close transitions (no-op on the built-in display).")
             }
 
             Section("FSR 4 Settings") {
@@ -2470,7 +2499,7 @@ struct ContentView: View {
                                 ForEach(Array(vm.logs.enumerated()), id: \.offset) { idx, line in
                                     Text(line)
                                         .font(.caption.monospaced())
-                                        .foregroundColor(line.contains("[Error]") ? .red : (line.contains("[OK]") ? .green : .primary))
+                                        .foregroundStyle(line.contains("[Error]") ? .red : (line.contains("[OK]") ? .green : .primary))
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .id(idx)
                                 }
