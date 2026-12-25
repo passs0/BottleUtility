@@ -42,7 +42,6 @@ struct ComponentStatus {
     var nvidiaSpoofEnabled: Bool = false
     var avxAndMsyncEnabled: Bool = false
     var fullscreenCursorLockEnabled: Bool = false
-    var clamshellFixEnabled: Bool = false
     var decoupledMoltenVKEnabled: Bool = false
     var dxmtAsyncPresentEnabled: Bool = false
     var hasPatchedMoltenVK: Bool = false
@@ -276,7 +275,6 @@ final class BottleUtilityViewModel: ObservableObject {
     @Published var toggleNvidiaSpoof = true
     @Published var toggleGameMode = true
     @Published var toggleFullscreenCursorLock = false
-    @Published var toggleClamshellFix = false
     @Published var toggleDecoupledMoltenVK = false
     @Published var toggleDXMTAsyncPresent = true
     @Published var toggleAudioFollow = false
@@ -364,7 +362,6 @@ final class BottleUtilityViewModel: ObservableObject {
                 self.toggleGameMode = immediate.gameModeEnabled
                 self.enableAVXAndMSync = immediate.avxAndMsyncEnabled
                 self.toggleFullscreenCursorLock = immediate.fullscreenCursorLockEnabled
-                self.toggleClamshellFix = immediate.clamshellFixEnabled
                 self.toggleDecoupledMoltenVK = immediate.decoupledMoltenVKEnabled
                 self.toggleDXMTAsyncPresent = immediate.dxmtAsyncPresentEnabled
                 self.toggleAudioFollow = immediate.audioFollowEnabled
@@ -432,7 +429,6 @@ final class BottleUtilityViewModel: ObservableObject {
                 self.toggleGameMode = next.gameModeEnabled
                 self.enableAVXAndMSync = next.avxAndMsyncEnabled
                 self.toggleFullscreenCursorLock = next.fullscreenCursorLockEnabled
-                self.toggleClamshellFix = next.clamshellFixEnabled
                 self.toggleDecoupledMoltenVK = next.decoupledMoltenVKEnabled
                 self.toggleDXMTAsyncPresent = next.dxmtAsyncPresentEnabled
                 self.toggleAudioFollow = next.audioFollowEnabled
@@ -624,10 +620,6 @@ final class BottleUtilityViewModel: ObservableObject {
                     }
                     if BottlePluginIntegration.bottleHasDyldLibrary(confContent: content, dylibPath: apple7DylibPath) {
                         next.ue5Apple7Enabled = true
-                    }
-                    let clamshellDylibPath = BottlePluginIntegration.clamshellFixDestURL.path
-                    if BottlePluginIntegration.bottleHasDyldLibrary(confContent: content, dylibPath: clamshellDylibPath) {
-                        next.clamshellFixEnabled = true
                     }
                 }
                 let userRegPath = "\(bottlesPath)/\(dir)/user.reg"
@@ -1342,7 +1334,6 @@ final class BottleUtilityViewModel: ObservableObject {
         let enableGM = toggleGameMode
         let enableAVX = enableAVXAndMSync
         let enableCursorLock = toggleFullscreenCursorLock
-        let enableClamshellFix = toggleClamshellFix
         let enableDecoupledMVK = toggleDecoupledMoltenVK
         let enableDXMTAsync = toggleDXMTAsyncPresent
         let enableAudioFollow = toggleAudioFollow
@@ -1412,7 +1403,6 @@ final class BottleUtilityViewModel: ObservableObject {
 
                 let audioPath = BottlePluginIntegration.dylibURL(for: BottlePluginIntegration.audioFollow).path
                 let apple7Path = BottlePluginIntegration.dylibURL(for: BottlePluginIntegration.ue5Apple7).path
-                let clamshellPath = BottlePluginIntegration.clamshellFixDestURL.path
                 var dyldAdd: [String] = []
                 var dyldRemove: [String] = []
                 if BottlePluginIntegration.isInstalled(BottlePluginIntegration.audioFollow) && enableAudioFollow {
@@ -1431,12 +1421,6 @@ final class BottleUtilityViewModel: ObservableObject {
                         try Self.updateBottleEnvVar(at: confURL, key: "D3DM_ENABLE_METALFX", value: nil)
                     }
                 }
-                if enableClamshellFix {
-                    try BottlePluginIntegration.installBundledClamshellFix()
-                    dyldAdd.append(clamshellPath)
-                } else {
-                    dyldRemove.append(clamshellPath)
-                }
                 try BottlePluginIntegration.updateBottleDyldInsertLibraries(at: confURL, adding: dyldAdd, removing: dyldRemove)
 
                 if FSR4Integration.isInstalled(cxAppPath: cxPath, gptkSubdir: gptkSubdir) {
@@ -1449,7 +1433,7 @@ final class BottleUtilityViewModel: ObservableObject {
                 try Self.updateBottleMacDriverCaptureDisplays(at: userRegURL, enabled: enableCursorLock)
             }
 
-            if enableAudioFollow || enableUE5Apple7 || enableClamshellFix {
+            if enableAudioFollow || enableUE5Apple7 {
                 if try Self.ensureWineloaderAllowsDyldInsert(cxAppPath: cxPath) {
                     await self.log("Updated \(cxName) wine loader signature (preserving entitlements) so DYLD_INSERT_LIBRARIES dylibs load...")
                 }
@@ -2466,19 +2450,6 @@ struct ContentView: View {
                     .help("Sets CaptureDisplaysForFullscreen=Y in existing bottles and new-bottle templates to stop the cursor from flashing in fullscreen games (keeps native Apple cursor; may block Cmd+Tab while fullscreen).")
                 Toggle("Apple Metal Performance HUD", isOn: $vm.toggleMetalHUD)
                     .disabled(vm.isBusy)
-                Toggle(isOn: $vm.toggleClamshellFix) {
-                    HStack(spacing: 6) {
-                        Text("Clamshell TV Display Fix")
-                        Text("BETA")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(.orange.opacity(0.15), in: Capsule())
-                    }
-                }
-                .disabled(vm.isBusy)
-                .help("Injects ClamshellFix.dylib into bottles to guard external TV mode-switching, 0 Hz VRR/HDMI refresh rates, fullscreen display capture, and transient nil screens during lid-close transitions (no-op on the built-in display).")
             }
 
             Section("FSR 4 Settings") {

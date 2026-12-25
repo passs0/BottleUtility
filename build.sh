@@ -79,15 +79,7 @@ if [ ! -f "${APP_BUNDLE}/Contents/Resources/BottleUtility.icns" ]; then
     iconutil -c icns "${ICONSET_DIR}" -o "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 fi
 
-echo "3. Compiling ClamshellFix.dylib (universal x86_64 + arm64)..."
-clang -shared -fobjc-arc \
-    -arch x86_64 -arch arm64 \
-    -Os -dead_strip \
-    -framework AppKit -framework CoreGraphics \
-    Sources/ClamshellFix.m \
-    -o "${APP_BUNDLE}/Contents/Resources/ClamshellFix.dylib"
-
-echo "4. Compiling ${APP_NAME} (targeting arm64-apple-macos13.0)..."
+echo "3. Compiling ${APP_NAME} (targeting arm64-apple-macos13.0)..."
 swiftc -Osize \
     -wmo \
     -Xlinker -dead_strip \
@@ -101,7 +93,7 @@ swiftc -Osize \
 
 strip -rSTx "${APP_BUNDLE}/Contents/MacOS/${EXECUTABLE_NAME}"
 
-echo "5. Signing ${APP_BUNDLE}..."
+echo "4. Signing ${APP_BUNDLE}..."
 codesign --force --deep --sign - "${APP_BUNDLE}"
 codesign --verify --deep --strict "${APP_BUNDLE}"
 
